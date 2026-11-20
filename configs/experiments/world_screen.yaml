@@ -1,0 +1,36 @@
+name: pusht-state-local-screen-v1
+task: pusht
+seed: 17
+split: validation
+case_seed: 7021
+case_count: 72
+case_selection: episode-balanced random anchors with a measured 32-step continuation
+L: 2
+rollout: 2
+steps: 1800
+batch_size: 96
+width: 96
+lr: 0.0003
+val_every: 300
+val_horizon: 10
+val_cases: 72
+device: cuda
+cpu_threads: 2
+caps:
+  training_runs: 7
+  teacher_configurations: 0
+  simulator_native_steps: 0
+  estimated_gpu_hours: 0.09
+  max_concurrent_jobs: 1
+timing_basis:
+  measured_updates: 450
+  seconds: 1.63
+  safety_multiple: 4.0
+settings:
+  - {name: shared, L: 2, rollout: 2, train_limit: null}
+  - {name: history4, L: 4, rollout: 2, train_limit: null}
+  - {name: history8, L: 8, rollout: 2, train_limit: null}
+  - {name: one-step, L: 2, rollout: 1, train_limit: null}
+  - {name: four-step, L: 2, rollout: 4, train_limit: null}
+  - {name: first40, L: 2, rollout: 2, train_limit: 40}
+  - {name: first90, L: 2, rollout: 2, train_limit: 90}

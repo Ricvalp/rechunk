@@ -1,0 +1,80 @@
+# ReCHUNK corrective targets
+
+This repository tests whether a model trained on fixed demonstrations can label useful corrections to a policy's previous action chunk. The teacher predicts a generated prefix, optimizes a short correction, and filters it using model predictions and a training-only support index. At deployment, a learned policy emits native commands from its observed history. Every method uses the same original training episodes.
+
+The experiments cover the original Diffusion Policy Push-T simulator and two inertial-navigation conditions. The primary Push-T data budget is 185 training episodes from the original 206-episode release. Every fitting component starts from scratch except the explicitly separated generic-DINO comparison.
+
+- [World-model and label results](WORLD_MODEL_AND_LABEL_REPORT.md)
+- [Policy results](POLICY_COMPARISON_REPORT.md)
+- [Dataset and simulator provenance](DATASET_CARD.md)
+- [Run inventory, engineering choices and limitations](IMPLEMENTATION_NOTES.md)
+- [World-model implementations and local accuracy screen](docs/WORLD_MODELS.md)
+- [Policy implementation, cache construction and resume semantics](docs/POLICIES.md)
+- [Teacher optimizer and horizon comparisons](docs/TEACHER_SCREEN.md)
+
+## First run
+
+The lock targets Linux x86-64, Python 3.11 and PyTorch 2.10. The default setup works on CPU. The named GPU pilots use CUDA. From the repository root run the following command for the self-contained CPU workflow. It collects the single-route demonstrations once, runs the integrity tests, fits very small models, builds and audits labels, evaluates policies, and creates the gallery.
+
+```bash
+bash scripts/local/smoke.sh
+```
+
+To reproduce the first GPU milestone on the original release and both toy variants, use the following commands. Set `RECHUNK_ROOT` or pass `--root` to use a different storage volume. The named manifest path is determined by the experiment YAML, independent of the machine or storage root.
+
+```bash
+uv sync --locked --python 3.11
+source .venv/bin/activate
+export SDL_VIDEODRIVER=dummy
+python -m rechunk.data prepare --task pusht --root artifacts
+python -m rechunk.data collect --task single_route --root artifacts
+python -m rechunk.data collect --task two_routes --root artifacts
+python -m rechunk.data inspect --task pusht
+python -m rechunk.data verify --task pusht
+python -m rechunk.visualization.data_gallery all --root artifacts
+pytest -q
+python -m rechunk plan --profile local_pilot --dry-run
+python scripts/local/workflow.py --profile local_pilot
+python -m rechunk.reporting.milestone --plan artifacts/manifests/local_pilot-e7f3147b1e03/plan.json --out artifacts/reports/local_pilot-e7f3147b1e03
+```
+
+The first milestone gallery opens directly as a local HTML file. Select a numbered physical case to see the identical commands under the learned model and simulator, the frozen acceptance decision and both branches. Each clip links to the underlying numerical record. [Local pilot gallery](artifacts/reports/local_pilot-e7f3147b1e03/index.html) · [Replay videos with discrepancies](artifacts/reports/data-review/index.html)
+
+## Run individual stages
+
+The primary pilot increases the training, candidate and physical audit budgets and evaluates inference budgets 2, 4 and 8. Each stage resolves named parents from a content-checked manifest. Jobs can be resumed by repeating the same command. A completed training shard is reused only after verification.
+
+```bash
+python -m rechunk plan --profile pilot --dry-run
+plan=artifacts/manifests/pilot-63fcf6f1f574/plan.json
+python -m rechunk run --plan "$plan" --task pusht --through recorded-reference
+python -m rechunk run --plan "$plan" --task pusht --through proposals
+python -m rechunk run --plan "$plan" --task pusht --through labels
+python -m rechunk run --plan "$plan" --task pusht --through audit
+python -m rechunk run --plan "$plan" --task pusht --through evaluate
+python -m rechunk run --plan "$plan"
+python -m rechunk status --plan "$plan"
+python -m rechunk render --plan "$plan"
+python -m rechunk.reporting.milestone --plan "$plan" --out artifacts/reports/pilot-63fcf6f1f574
+```
+
+To execute just one ready job use, for example, `python -m rechunk run --plan "$plan" --job pusht/s17/R`. The stage names are listed by `plan`. `wm-state`, `wm-ensemble` and `wm-lewm` fit predictors. `warm`, `F`, `R`, `F+C`, `R+C` and `DP` fit policies. `proposals` rebuilds frozen-cache chains. `labels` freezes validation calibration and stores every production attempt. `audit` executes accepted and rejected validation candidates from independently verified branches. `evaluate` runs complete episodes, inference-budget comparisons and held-out student-imitation probes. `render` rebuilds the figures, videos and HTML from saved records without fitting.
+
+The teacher uses normalized full-history and follow-through RMS costs, a separate normalized action-edit penalty and native per-command Euclidean edit balls. It records both Adam and CEM work in model transitions. The ensemble keeps each member's predicted prefix as its own correction starting point. The central teacher is a single deterministic model. State, visual and generic-pretrained adaptation details and the frozen DINO launch are in the model guide. [Model guide](docs/WORLD_MODELS.md) · [Teacher screen](docs/TEACHER_SCREEN.md)
+
+## Storage and execution
+
+All large outputs live under the chosen artifact root and are ignored by Git. `original_data`, `splits`, and `normalizers` establish data lineage. `checkpoints`, `proposals`, `calibration`, and `synthetic_training` hold training derivatives. `development_diagnostics`, `final_prediction_tests`, and `final_policy_tests` hold measured evaluation outcomes. `reports` contains linked local galleries and chart data. `manifests/<run>/jobs/<task>/s<seed>/<stage>/stage.json` records parent hashes, environment, resolved settings, timing and product checksums. Copy the artifact tree with its relative structure to move the report and records together.
+
+Each task has one independent split. Optional 40- and 90-episode runs use prefixes of the fixed training ordering and fit new statistics. Validation controls model selection, support and empirical disagreement calibration. Use `freeze --selection-record` to bind a confirmation plan to its development decision before any final audit or test forecast. Each final evaluation must use the declared settings without further selection.
+
+The Slurm scripts generate a serialized sequence of stage arrays, with independent task/seed entries and explicit resource options. They print the commands by default. Use the shared checkout and artifact volume on compute nodes. Run `uv sync --locked` on that filesystem first. Inspect the launch commands before supplying `--submit` in an allocated environment.
+
+```bash
+python -m rechunk plan --profile confirmation --dry-run
+# Use the exact plan path printed above.
+python scripts/slurm/submit.py --plan "$confirmation_plan"
+# Optional switches: --account, --partition, --gpu-partition, --gpu-resource, --cpus, --mem, --wall.
+```
+
+A `USR1` or `TERM` during fitting saves progress at an optimizer boundary. Re-executing the identical shard restores optimizer and RNG state and, for a reviser, its generated cache bank. Intermediate output files can exist after an interrupted job. The completed stage record is written after the products have been validated.

@@ -1,0 +1,56 @@
+profile: confirmation
+tasks:
+- pusht
+seeds:
+- 17
+- 43
+- 89
+condition:
+  H: 16
+  K: 4
+  B: 4
+  L: 2
+  L_f: 2
+  M: 8
+evaluation_M:
+- 8
+world:
+  families:
+  - state
+  - ensemble
+  width: 128
+  steps: 5000
+  batch_size: 128
+  rollout: 2
+  val_every: 250
+  val_cases: 128
+policy:
+  width: 64
+  warm_steps: 2500
+  steps: 5000
+  batch_size: 64
+teacher:
+  iterations: 80
+  restarts: 3
+  optimizer: adam
+  lambda_f: 1.0
+  lambda_u: 0.01
+device: cuda
+evaluation_device: cpu
+cpu_threads: 3
+production_cases: 1024
+audit_cases: 64
+rollout_cases: 50
+evaluation_seed_base: 97000
+episode_steps: 300
+estimated_hours: 0.55
+caps:
+  training_runs: 36
+  teacher_configurations: 1
+  simulator_steps: 3200000
+  gpu_hours: 1.2
+  max_concurrent_jobs: 1
+budget_basis: Measured primary pilot stage timings, including 4.4 s for 1,200 F updates
+  and 6.0 s for 1,200 R updates. Scale to 5,000 post-warm updates and three independently
+  refitted pipelines; reserve 1.2 GPU-hours. CPU rollout and verification time counted
+  separately.

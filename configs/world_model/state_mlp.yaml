@@ -1,0 +1,15 @@
+family: state
+L: 2
+width: 256
+rollout: 2
+warmup_steps: 500
+steps: 20000
+min_steps: 4000
+patience: 3500
+val_every: 500
+val_horizon: 10
+val_cases: 256
+batch_size: 256
+lr: 0.0003
+seed: 19
+device: cuda

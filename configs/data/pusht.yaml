@@ -1,0 +1,14 @@
+task: pusht
+source_url: https://diffusion-policy.cs.columbia.edu/data/training/pusht.zip
+archive_sha256: 63d52a114a3f010861f0181309d165b7d69133ccae426ece2fc94caed147bdf9
+zarr_group: pusht/pusht_cchi_v7_replay.zarr
+revision: 5ba07ac6661db573af695b419a7947ecb704690f
+physics: pymunk==6.2.1
+split_seed: 20261120
+split_generator: numpy.random.Generator(PCG64)
+command: absolute_pusher_target
+command_dt: 0.1
+physics_dt: 0.01
+legacy_seeded_reset: true
+scoring: coverage > 0.95
+timeout_steps: 300

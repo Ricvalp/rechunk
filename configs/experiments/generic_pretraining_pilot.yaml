@@ -1,0 +1,11 @@
+name: generic-dinov2-feature-pusht-v1
+task: pusht
+group: generic-image-pretraining
+condition: {L: 2, H: 16, K: 4, B: 4, L_f: 2}
+model: {family: dino, L: 2, width: 192, rollout: 2, steps: 160, batch_size: 8, val_every: 40, val_cases: 16, val_horizon: 10, seed: 17, device: cuda, lr: 0.0003}
+validation_cases: 24
+decoder_frames: 192
+seed: 17
+caps: {training_runs: 1, teacher_configurations: 0, simulator_steps: 0, estimated_gpu_hours: 0.1, max_concurrent_jobs: 1}
+estimate: {training_runs: 1, teacher_configurations: 0, simulator_steps: 0, estimated_gpu_hours: 0.08, max_concurrent_jobs: 1}
+budget_basis: "A 450-update small scratch visual fit took 2.27 s on this host. Reserve 0.08 GPU-hours for the larger fixed DINOv2 encoder, verification and held-out evaluation."

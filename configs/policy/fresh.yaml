@@ -1,0 +1,13 @@
+method: F
+seed: 17
+H: 16
+K: 4
+L: 2
+M: 8
+width: 64
+batch_size: 64
+steps: 40000
+lr: 0.0003
+device: cuda
+ema_decay: 0.995
+checkpoint_interval: 500

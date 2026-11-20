@@ -1,0 +1,14 @@
+family: dino
+L: 2
+width: 512
+rollout: 2
+steps: 4000
+batch_size: 12
+lr: 0.0003
+val_every: 250
+val_horizon: 10
+device: cuda
+seed: 19
+encoder: facebook/dinov2-small
+encoder_revision: ed25f3a31f01632728cabb09d1542f84ab7b0056
+pretraining: generic-image-pretraining

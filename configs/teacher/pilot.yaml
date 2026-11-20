@@ -1,0 +1,17 @@
+L: 2
+H: 16
+K: 4
+B: 4
+L_f: 2
+optimizer: adam
+iterations: 80
+restarts: 3
+population: 128
+elite_fraction: 0.125
+lambda_u: 0.025
+lambda_f: 1.0
+support_quantile: 0.99
+relative_floor: 0.05
+absolute_floor: 0.00001
+negligible_cost: 0.00001
+seed: 31

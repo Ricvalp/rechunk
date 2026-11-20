@@ -1,0 +1,15 @@
+profile: teacher_screen
+scope: validation_only
+seed: 17
+tasks: [pusht, single_route, two_routes]
+case_source: full frozen baseline validation audit in original order
+methods:
+  - {name: baseline}
+  - {name: cem, optimizer: cem, iterations: 4, population: 10, elite_fraction: 0.2}
+  - {name: small_radius, edit_radius: {pusht: 5.0, single_route: 0.25, two_routes: 0.25}}
+  - {name: large_radius, edit_radius: {pusht: 20.0, single_route: 1.25, two_routes: 1.25}}
+  - {name: short_B, B: 2}
+  - {name: no_follow, L_f: 0}
+  - {name: long_follow, L_f: 4}
+budget_basis: Bounded local CPU smoke with 16 optimized training candidates and 4 simulated validation cases in under 2 s per stage. Allow 3 CPU-hours for 210 validation cases including horizon-specific ensemble calibration and replay from reset. Adam 20 one-start updates and CEM 4 by 10 candidates have similar forward-plus-backward transition counts; measured wall times, forward and backward transitions are reported individually.
+caps: {training_runs: 0, teacher_configurations_per_task: 8, simulator_native_steps: 190000, max_cases_per_task: 10, estimated_cpu_hours: 3, estimated_gpu_hours: 0, max_concurrent_jobs: 1}

@@ -1,0 +1,25 @@
+task: pusht
+seed: 17
+parent_config: configs/experiments/pilot.yaml
+axes:
+  - {name: short-H, condition: {H: 8}}
+  - {name: long-H, condition: {H: 32}}
+  - {name: short-K, condition: {K: 2, B: 2}}
+  - {name: long-K, condition: {K: 8}}
+  - {name: two-evaluations, condition: {M: 2}}
+  - {name: four-evaluations, condition: {M: 4}}
+  - name: unchanged-target
+    controls: [{name: R+E, method: R+E, synthetic_fraction: 0.25}]
+  - name: mixture
+    controls:
+      - {name: F+C-p10, method: F+C, synthetic_fraction: 0.1}
+      - {name: R+C-p10, method: R+C, synthetic_fraction: 0.1}
+      - {name: F+C-p50, method: F+C, synthetic_fraction: 0.5}
+      - {name: R+C-p50, method: R+C, synthetic_fraction: 0.5}
+# The matched-H/K/M screen is one-dimensional. At K=2 the B<=K constraint binds.
+# Each new proposal distribution is calibrated independently on the validation split.
+estimated_gpu_hours_per_axis: 0.10
+estimated_gpu_hours_per_control: 0.02
+budget_basis: "RTX 5000 Ada local_pilot-e7f3147b1e03 Push-T seed 17, width 48, batch 48, 400 post-W0 updates: F 1.74 s, R 3.33 s, F+C 1.67 s, R+C 3.09 s. Width 64, batch 64, 1200 updates and a factor of two in H/K are allowed 0.10 GPU-hours per complete axis or 0.02 per student. Audits and evaluation run on the CPU. Original source model checkpoint hashes are retained."
+per_plan_caps: {training_runs: 6, teacher_configurations: 1, simulator_steps: 900000, gpu_hours: 0.12, max_concurrent_jobs: 1}
+suite_caps: {training_runs: 42, teacher_configurations: 6, simulator_steps: 6500000, gpu_hours: 0.80, max_concurrent_jobs: 1}

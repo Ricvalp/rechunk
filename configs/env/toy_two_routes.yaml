@@ -1,0 +1,14 @@
+task: two_routes
+source: fixed_original_demonstrations
+dataset_seed_start: 420000
+dataset_seed_end: 420199
+route_schedule: upper for even episode IDs, lower for odd IDs
+command: acceleration
+dt: 0.1
+damping: 0.6
+max_acceleration_norm: 2.5
+goal: [1.1, 0.0]
+robot_radius: 0.035
+obstacle_radius: 0.25
+workspace_half_extents: [1.5, 1.0]
+timeout_steps: 100

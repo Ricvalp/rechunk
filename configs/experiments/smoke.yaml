@@ -1,0 +1,18 @@
+profile: smoke
+tasks: [single_route]
+seeds: [17]
+condition: {H: 16, K: 4, B: 4, L: 2, L_f: 2, M: 8}
+evaluation_M: [8]
+world: {families: [state], width: 48, steps: 70, batch_size: 64, rollout: 2, val_every: 35, val_cases: 24}
+policy: {width: 32, warm_steps: 30, steps: 45, batch_size: 32}
+teacher: {iterations: 8, restarts: 1, optimizer: adam, lambda_f: 1.0, lambda_u: 0.01}
+device: cpu
+evaluation_device: cpu
+cpu_threads: 2
+production_cases: 16
+audit_cases: 4
+rollout_cases: 3
+evaluation_seed_base: 73000
+episode_steps: 100
+estimated_hours: 0
+caps: {training_runs: 8, teacher_configurations: 1, simulator_steps: 40000, gpu_hours: 0, max_concurrent_jobs: 1}

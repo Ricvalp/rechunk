@@ -1,0 +1,19 @@
+profile: local_pilot
+tasks: [single_route, pusht, two_routes]
+seeds: [17]
+condition: {H: 16, K: 4, B: 4, L: 2, L_f: 2, M: 8}
+evaluation_M: [8]
+world: {families: [state, ensemble, lewm], width: 96, steps: 450, batch_size: 96, rollout: 2, val_every: 90, val_cases: 48}
+policy: {width: 48, warm_steps: 300, steps: 400, batch_size: 48}
+teacher: {iterations: 20, restarts: 1, optimizer: adam, lambda_f: 1.0, lambda_u: 0.01}
+device: cuda
+evaluation_device: cpu
+cpu_threads: 2
+production_cases: 48
+audit_cases: 10
+rollout_cases: 6
+evaluation_seed_base: 73000
+episode_steps: 300
+estimated_hours: 4
+caps: {training_runs: 40, teacher_configurations: 3, simulator_steps: 620000, gpu_hours: 5, max_concurrent_jobs: 1}
+budget_basis: "CPU smoke seed 17 on the same host: 70 state updates in <1s, 16 label attempts in <1s, 4 audited cases in <1s, rollout evaluation in 1s. Four reserved GPU-hours include bootstrap fits, visual training and transfers not timed by CPU smoke. Re-estimate after the local pilot."

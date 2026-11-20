@@ -1,0 +1,14 @@
+family: lewm
+L: 2
+width: 256
+latent_dim: 96
+rollout: 2
+steps: 4000
+batch_size: 32
+sigreg_weight: 0.09
+sigreg_projections: 128
+lr: 0.0003
+val_every: 250
+val_horizon: 10
+device: cuda
+seed: 19

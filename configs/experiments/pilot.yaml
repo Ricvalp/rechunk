@@ -1,0 +1,19 @@
+profile: pilot
+tasks: [single_route, pusht, two_routes]
+seeds: [17]
+condition: {H: 16, K: 4, B: 4, L: 2, L_f: 2, M: 8}
+evaluation_M: [2, 4, 8]
+world: {families: [state, ensemble, lewm], width: 128, steps: 1500, batch_size: 128, rollout: 2, val_every: 150, val_cases: 96}
+policy: {width: 64, warm_steps: 800, steps: 1200, batch_size: 64}
+teacher: {iterations: 35, restarts: 2, optimizer: adam, lambda_f: 1.0, lambda_u: 0.01}
+device: cuda
+evaluation_device: cpu
+cpu_threads: 3
+production_cases: 256
+audit_cases: 64
+rollout_cases: 12
+evaluation_seed_base: 73000
+episode_steps: 300
+estimated_hours: 0.6
+caps: {training_runs: 40, teacher_configurations: 3, simulator_steps: 4000000, gpu_hours: 1.2, max_concurrent_jobs: 1}
+budget_basis: "Measured on the local RTX 5000 Ada using local_pilot-e7f3147b1e03. Push-T: 450 state updates in 1.6 s, five bootstrap fits in 4.9 s. Three-task fitted stages and audits are scaled by update count, batch, candidate count and solver steps with a margin for CPU evaluation; measured stages are linked in IMPLEMENTATION_NOTES."
