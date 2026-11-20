@@ -1,4 +1,5 @@
 """Wrapper around original Push-T physics. Hidden velocities are exposed for branch audits only."""
+
 from rechunk.accounting import counted_step
 import numpy as np
 
@@ -48,9 +49,13 @@ class PushT:
             goal = self.sim._get_goal_pose_body(self.sim.goal_pose)
             polygon = pymunk_to_shapely(goal, self.sim.block.shapes)
             actual = pymunk_to_shapely(self.sim.block, self.sim.block.shapes)
-            coverage = actual.intersection(polygon).area/polygon.area
-        info.update(success=bool(success), coverage=float(coverage), issued_action=a.copy(),
-                    termination="success" if success else "timeout" if self.done else None)
+            coverage = actual.intersection(polygon).area / polygon.area
+        info.update(
+            success=bool(success),
+            coverage=float(coverage),
+            issued_action=a.copy(),
+            termination="success" if success else "timeout" if self.done else None,
+        )
         return self.state.copy(), float(reward), self.done, info
 
     def project(self, a):
@@ -60,7 +65,9 @@ class PushT:
         return {"velocity": self.diagnostic_velocity(), "steps": self.steps}
 
     def diagnostic_velocity(self):
-        return np.array([*self.sim.agent.velocity, *self.sim.block.velocity, self.sim.block.angular_velocity])
+        return np.array(
+            [*self.sim.agent.velocity, *self.sim.block.velocity, self.sim.block.angular_velocity]
+        )
 
     def render(self):
         return self.sim.render("rgb_array")

@@ -1,4 +1,5 @@
 """Differentiable, native-rate predictors. State and latent contexts advance together."""
+
 from dataclasses import dataclass
 
 import numpy as np
@@ -12,13 +13,23 @@ from rechunk.data import shift_history
 def tensor(x, like=None):
     if isinstance(x, np.ndarray) and not x.flags.writeable:
         x = x.copy()
-    return torch.as_tensor(x, dtype=like.dtype if like is not None else torch.float32,
-                           device=like.device if like is not None else "cpu")
+    return torch.as_tensor(
+        x,
+        dtype=like.dtype if like is not None else torch.float32,
+        device=like.device if like is not None else "cpu",
+    )
 
 
 def tower(inputs, width, outputs):
-    return nn.Sequential(nn.Linear(inputs, width), nn.SiLU(), nn.Linear(width, width), nn.SiLU(),
-                         nn.Linear(width, width), nn.SiLU(), nn.Linear(width, outputs))
+    return nn.Sequential(
+        nn.Linear(inputs, width),
+        nn.SiLU(),
+        nn.Linear(width, width),
+        nn.SiLU(),
+        nn.Linear(width, width),
+        nn.SiLU(),
+        nn.Linear(width, outputs),
+    )
 
 
 def rotate_pair(pair, delta):
@@ -50,7 +61,7 @@ class Predictor(nn.Module):
         return Context(h)
 
     def current(self, h):
-        return h[..., (self.L - 1)*self.d:self.L*self.d]
+        return h[..., (self.L - 1) * self.d : self.L * self.d]
 
     def advance(self, ctx, action):
         obs, z = self.next_obs(ctx, action)
@@ -66,14 +77,15 @@ class StateMLP(Predictor):
 
     def output(self, ctx, a):
         raw = self.net(torch.cat((ctx.h, a), -1))
-        delta = raw[..., :self.native_dim]
+        delta = raw[..., : self.native_dim]
         old = self.current(ctx.h)
         if self.task == "pusht":
-            mean = torch.cat((old[..., :4] + delta[..., :4],
-                              rotate_pair(old[..., -2:], delta[..., 4])), -1)
+            mean = torch.cat(
+                (old[..., :4] + delta[..., :4], rotate_pair(old[..., -2:], delta[..., 4])), -1
+            )
         else:
             mean = old + delta
-        return mean, raw[..., self.native_dim:].clamp(-8, 4)
+        return mean, raw[..., self.native_dim :].clamp(-8, 4)
 
     def next_obs(self, ctx, a):
         return self.output(ctx, a)[0], None
@@ -117,17 +129,19 @@ class Reference(Predictor):
             return x, None
         raw = self.norm.decode_obs(x)
         if self.name == "exact":
-            velocity = .94 * raw[..., 2:] + .1 * self.norm.decode_action(a)
-            pred = torch.cat((raw[..., :2] + .1 * velocity, velocity), -1)
+            velocity = 0.94 * raw[..., 2:] + 0.1 * self.norm.decode_action(a)
+            pred = torch.cat((raw[..., :2] + 0.1 * velocity, velocity), -1)
         elif self.task != "pusht":
-            pred = torch.cat((raw[..., :2] + .1 * raw[..., 2:], raw[..., 2:]), -1)
+            pred = torch.cat((raw[..., :2] + 0.1 * raw[..., 2:], raw[..., 2:]), -1)
         else:
             if self.L < 2:
                 raise ValueError("constant velocity Push-T needs two poses")
-            prev = self.norm.decode_obs(ctx.h[..., (self.L-2)*self.d:(self.L-1)*self.d])
+            prev = self.norm.decode_obs(ctx.h[..., (self.L - 2) * self.d : (self.L - 1) * self.d])
             da = raw[..., 4:] - prev[..., 4:]
-            pred = torch.cat((2*raw[..., :4]-prev[..., :4],
-                              raw[..., 4:]+torch.atan2(da.sin(), da.cos())), -1)
+            pred = torch.cat(
+                (2 * raw[..., :4] - prev[..., :4], raw[..., 4:] + torch.atan2(da.sin(), da.cos())),
+                -1,
+            )
         return self.norm.obs(pred), None
 
 

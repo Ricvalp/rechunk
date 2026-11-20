@@ -13,9 +13,13 @@ class Block(nn.Module):
     def __init__(self, n_in, n_out, n_cond):
         super().__init__()
         groups = math.gcd(8, n_out)
-        self.first = nn.Sequential(nn.Conv1d(n_in, n_out, 3, padding=1), nn.GroupNorm(groups, n_out))
+        self.first = nn.Sequential(
+            nn.Conv1d(n_in, n_out, 3, padding=1), nn.GroupNorm(groups, n_out)
+        )
         self.affine = nn.Linear(n_cond, 2 * n_out)
-        self.second = nn.Sequential(nn.Conv1d(n_out, n_out, 3, padding=1), nn.GroupNorm(groups, n_out))
+        self.second = nn.Sequential(
+            nn.Conv1d(n_out, n_out, 3, padding=1), nn.GroupNorm(groups, n_out)
+        )
         self.skip = nn.Conv1d(n_in, n_out, 1) if n_in != n_out else nn.Identity()
 
     def forward(self, x, cond):
@@ -29,12 +33,14 @@ class TemporalUNet(nn.Module):
         super().__init__()
         d = width
         self.register_buffer("frequencies", torch.exp(torch.linspace(0, math.log(1000), 16)))
-        self.condition = nn.Sequential(nn.Linear(history_dim + 32, 2*d), nn.SiLU(), nn.Linear(2*d, 2*d))
-        self.high = Block(5, d, 2*d)
-        self.middle = Block(d, 2*d, 2*d)
-        self.low = Block(2*d, 4*d, 2*d)
-        self.up_middle = Block(6*d, 2*d, 2*d)
-        self.up_high = Block(3*d, d, 2*d)
+        self.condition = nn.Sequential(
+            nn.Linear(history_dim + 32, 2 * d), nn.SiLU(), nn.Linear(2 * d, 2 * d)
+        )
+        self.high = Block(5, d, 2 * d)
+        self.middle = Block(d, 2 * d, 2 * d)
+        self.low = Block(2 * d, 4 * d, 2 * d)
+        self.up_middle = Block(6 * d, 2 * d, 2 * d)
+        self.up_high = Block(3 * d, d, 2 * d)
         self.out = nn.Conv1d(d, 2, 1)
 
     def forward(self, time, noisy, history, cache, mask):
@@ -43,7 +49,9 @@ class TemporalUNet(nn.Module):
         high = self.high(torch.cat((noisy, cache, mask), dim=-1).transpose(1, 2), cond)
         middle = self.middle(F.avg_pool1d(high, 2, ceil_mode=True), cond)
         low = self.low(F.avg_pool1d(middle, 2, ceil_mode=True), cond)
-        mid = self.up_middle(torch.cat((F.interpolate(low, size=middle.shape[-1]), middle), dim=1), cond)
+        mid = self.up_middle(
+            torch.cat((F.interpolate(low, size=middle.shape[-1]), middle), dim=1), cond
+        )
         high = self.up_high(torch.cat((F.interpolate(mid, size=high.shape[-1]), high), dim=1), cond)
         return self.out(high).transpose(1, 2)
 
@@ -68,10 +76,10 @@ def train_loss(net, cfg, histories, cache, mask, target, rng):
         steps = cfg["diffusion_steps"]
         t = torch.randint(1, steps + 1, (batch,), device=device, generator=rng)
         a = alpha_schedule(steps, device)[t, None, None]
-        x = a.sqrt() * target + (1-a).sqrt() * noise
+        x = a.sqrt() * target + (1 - a).sqrt() * noise
         # Velocity parameterization of Gaussian denoising. It avoids division by
         # tiny signal-to-noise ratios in the few-step clean-sample estimate.
-        velocity = a.sqrt() * noise - (1-a).sqrt() * target
+        velocity = a.sqrt() * noise - (1 - a).sqrt() * target
         return F.mse_loss(net(t.float() / steps, x, histories, cache, mask), velocity)
     t = torch.rand((batch,), device=device, generator=rng)
     source = flow_source(noise, cache, mask, cfg["sigma_c"])
@@ -96,9 +104,9 @@ def sample_normalized(net, cfg, history, cache, mask, noise, evaluations, *, tra
             trace.append((1.0, x.detach().cpu().numpy().copy()))
         for t, prev in zip(times, times[1:]):
             v = net(time.fill_(t / steps), x, history, cache, mask)
-            clean = a[t].sqrt() * x - (1-a[t]).sqrt() * v
-            eps = (1-a[t]).sqrt() * x + a[t].sqrt() * v
-            x = a[prev].sqrt() * clean + (1-a[prev]).sqrt() * eps
+            clean = a[t].sqrt() * x - (1 - a[t]).sqrt() * v
+            eps = (1 - a[t]).sqrt() * x + a[t].sqrt() * v
+            x = a[prev].sqrt() * clean + (1 - a[prev]).sqrt() * eps
             if trace is not None:
                 trace.append((prev / steps, x.detach().cpu().numpy().copy()))
         return x
@@ -108,5 +116,5 @@ def sample_normalized(net, cfg, history, cache, mask, noise, evaluations, *, tra
     for i in range(evaluations):
         x = x + net(time.fill_(i / evaluations), x, history, cache, mask) / evaluations
         if trace is not None:
-            trace.append(((i+1) / evaluations, x.detach().cpu().numpy().copy()))
+            trace.append(((i + 1) / evaluations, x.detach().cpu().numpy().copy()))
     return x

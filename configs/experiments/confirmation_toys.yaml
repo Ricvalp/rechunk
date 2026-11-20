@@ -1,0 +1,56 @@
+profile: confirmation
+tasks:
+- single_route
+- two_routes
+seeds:
+- 17
+- 43
+- 89
+condition:
+  H: 16
+  K: 4
+  B: 4
+  L: 2
+  L_f: 2
+  M: 8
+evaluation_M:
+- 8
+world:
+  families:
+  - state
+  - ensemble
+  width: 128
+  steps: 5000
+  batch_size: 128
+  rollout: 2
+  val_every: 250
+  val_cases: 128
+policy:
+  width: 64
+  warm_steps: 2500
+  steps: 5000
+  batch_size: 64
+teacher:
+  iterations: 80
+  restarts: 3
+  optimizer: adam
+  lambda_f: 1.0
+  lambda_u: 0.01
+device: cuda
+evaluation_device: cpu
+cpu_threads: 3
+production_cases: 1024
+audit_cases: 64
+rollout_cases: 50
+evaluation_seed_base: 97000
+episode_steps: 100
+estimated_hours: 0.85
+caps:
+  training_runs: 72
+  teacher_configurations: 2
+  simulator_steps: 2800000
+  gpu_hours: 2.0
+  max_concurrent_jobs: 1
+budget_basis: A separate optional toy study using the declared full-data three-seed
+  recipe, estimated from the measured two development toy profiles. Review the severe
+  stopping-coverage limitation before selection.

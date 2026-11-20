@@ -6,3 +6,6 @@ __pycache__/
 *.pyc
 *.partial
 slurm-*.out
+.ruff_cache/
+/dist/
+/build/

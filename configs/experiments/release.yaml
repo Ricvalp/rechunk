@@ -1,0 +1,30 @@
+smoke: manifests/smoke-29c9c4c0b02d/plan.json
+first_pilot: manifests/local_pilot-e7f3147b1e03/plan.json
+pilot: manifests/pilot-63fcf6f1f574/plan.json
+confirmation: manifests/confirmation-cbc1f1218048/plan.json
+policy_axes: manifests/policy-axes-92cc9aec3c26/suite.json
+supplements:
+  Original trajectories and replay verification: reports/data-review/index.html
+  State history, rollout loss and demonstration-count screen: reports/pusht-state-local-screen-v1-3d359bb44858/index.html
+  Scratch visual readout and recursive forecasts: reports/pilot-63fcf6f1f574/pusht/s17/visual_review/index.html
+  Generic image pretraining comparator: reports/generic_image_pretraining/generic-dinov2-feature-pusht-v1-456589df22a1/index.html
+  Model families under identical physical commands: reports/pilot-63fcf6f1f574/pusht/s17/physical_model_comparison/index.html
+  Validation disagreement and physical forecast error: reports/pilot-63fcf6f1f574/pusht/s17/reliability/index.html
+  Teacher screen including original CEM result: development_diagnostics/local_pilot-e7f3147b1e03/teacher-screen-1111c9b8b8f7/index.html
+  Corrected CEM comparison: development_diagnostics/local_pilot-e7f3147b1e03/teacher-screen-c54be2ef9677/index.html
+  Replayed versus recorded contact timing: development_diagnostics/contact_timing/agreement.json
+  Predicted-history control using unchanged expert targets: reports/policy-axis-unchanged-target-a44338f5df89/pusht/s17/report/index.html
+  Cache ablations and high-budget DDIM: reports/policy-inference-controls-892a9b2cfcc2/index.html
+  Toy stopping and decision-history coverage: development_diagnostics/pilot-63fcf6f1f574/toy-stopping/stopping.json
+  Matched horizon, execution and inference comparisons: reports/policy-axes-92cc9aec3c26/index.html
+  Compute, information and presentation accounting: reports/compute/index.html
+deferred:
+  - plan: manifests/confirmation-10104ca47ed2/plan.json
+    name: Matched-budget M=2 Push-T confirmation
+    reason: The registered first confirmation budget covers the nominal M=8 setting; M=2 was screened in development.
+  - plan: manifests/confirmation-93d858d3ce0a/plan.json
+    name: Longer-execution Push-T confirmation
+    reason: H16/K8/M4 is an optional secondary confirmation outside the frozen primary decision.
+  - plan: manifests/confirmation-6c64a2c99027/plan.json
+    name: Three-seed toy confirmation
+    reason: Both toys served as development experiments; frozen final allocation went to original Push-T.

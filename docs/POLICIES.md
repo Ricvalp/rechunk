@@ -59,3 +59,35 @@ Planning also works on a clean root with `--root /path/to/artifacts --dry-run`; 
 Only Push-T and pipeline seed 17 enter the initial axis screen. H takes 8 or 32 at K=4. K takes 2 or 8 at H=16. For K=2, B=2 preserves B≤K; that comparison changes both execution and correction horizons. The two lower M configurations train matching cache and proposal generators at M=2 or 4. Each axis reuses the identical development-selected dynamics checkpoint and refits horizon-dependent components. It generates new targets, ensembles' disagreement calibrations and frozen proposal chains. The M comparisons share W0. Lower-M performance of the original M=8-trained policies remains a separate inference-only curve.
 
 The unchanged-target control adds one reviser, R+E. Its cache, predicted history, example IDs, mixture, shared warm start, post-W0 budget and acceptance cohort match R+C exactly. Only the saved supervised chunk changes to the unmodified expert future. The mixture child trains fresh/revision pairs at 10% and 50% on the same accepted examples as the parent 25% controls. Control children reuse explicit, checksum-verified original pilot rollouts on matching initialization IDs and perform fresh physical and student evaluations for the extra students. The protocol remains in development; final evaluation cases stay reserved for separately frozen plans.
+
+### Completed unchanged-expert-target control
+
+On Push-T development seed 17, R+E and R+C used the same warm-start and accepted-file SHA-256 values, entire sampled-ID sequence and per-example multiplicities. Each trained on 57,600 original and 19,200 synthetic decisions after the shared 51,200-decision warm start. The 79 accepted examples came from 74 training episodes. At M=8 each scored 0/12 nominal and 0/12 disturbed successes. Mean terminal overlap was 0.223 for R+E and 0.107 for R+C under nominal execution, and 0.167 and 0.193 under disturbance. At the same 64 preselected validation teacher queries, first-four-command RMSE to the optimized teacher under predicted-history conditioning was 47.39 native units for R+E and 47.83 for R+C, weighting reference episodes equally. The observed success contrast was zero in this small cohort. [Matched control plan](../artifacts/manifests/policy-axis-unchanged-target-a44338f5df89/plan.json) · [Paired physical cases and clips](../artifacts/reports/policy-axis-unchanged-target-a44338f5df89/pusht/s17/report/index.html)
+
+## Completed inference controls on Push-T
+
+The 32-evaluation diffusion reference and cache interventions used the frozen primary pilot checkpoints, 12 identical development initializations, Gaussian streams and pulse directions. Each method had one run per reset and disturbance condition. At the primary M=8 the native R and R+C baselines had 0/12 successes in both conditions. Their mean terminal overlaps were 0.063/0.126 and 0.107/0.193 (nominal/disturbed), respectively. The table shows each additional intervention. [Case plan and caps](../artifacts/development_diagnostics/policy-inference-controls-892a9b2cfcc2/plan.json) · [Numerical records with conditional paired intervals](../artifacts/development_diagnostics/policy-inference-controls-892a9b2cfcc2/results.json) · [Synchronized videos and full case index](../artifacts/reports/policy-inference-controls-892a9b2cfcc2/index.html)
+
+| Policy | Cache or sampler | Nominal successes | Disturbed successes | Exposed under disturbance | Mean terminal overlap, nominal / disturbed | First-replan change, native command RMSE |
+|---|---|---:|---:|---:|---:|---:|
+| DP | DDIM, M=32 | 0/12 | 0/12 | 12/12 | 0.414 / 0.424 | — |
+| R | absent, M=8 | 0/12 | 0/12 | 6/12 | 0.075 / 0.075 | 75.04 |
+| R | stale, M=8 | 0/12 | 0/12 | 12/12 | 0.104 / 0.127 | 75.04 |
+| R+C | absent, M=8 | 0/12 | 0/12 | 9/12 | 0.078 / 0.077 | 71.06 |
+| R+C | stale, M=8 | 0/12 | 0/12 | 12/12 | 0.175 / 0.182 | 71.06 |
+
+At M=8, the diffusion checkpoint scored 0 nominal and 1 disturbed success. Increasing its budget to 32 denoiser calls gave no additional success on these resets. Removing the cache changed median first-replan command RMSE by 75.04 native units in R and 71.06 in R+C, measured against native-cache samples with the same state, previous command and Gaussian draw. The stale-cache intervention uses the preceding call's input cache. At the first replan this is also empty, which explains the matching values. Later decisions depend on the physically diverged histories. Fewer absent-cache policies reached the contact pulse. The exposure column counts episodes with a nonzero post-clipping perturbation. It excludes episodes that missed the trigger.
+
+These CPU-only diagnostics consumed 36,000 additional native steps and 55.6 seconds of summed rollout wall time (165.9 process CPU-seconds), at batch size one with three PyTorch threads. One evaluation process ran at a time. Other study jobs shared the host. Median per-episode median sampling time was about 12 ms/call for DP at M=32 and 3 ms/call for the cache interventions at M=8. Each timer excludes a separate warm-up, rendering and physical simulation.
+
+```bash
+python -m rechunk.evaluation.inference_controls \
+  --parent-plan artifacts/manifests/pilot-63fcf6f1f574/plan.json --run --render
+```
+
+The cross-condition review reads the explicit suite and its completed child rollout indices. It shows separate matched-training and inference-only M curves, the H/K comparisons, the effect of synthetic fraction, and paired differences on shared reset IDs. Its acceptance table and machine-readable lineage identify which arms regenerated labels and which inherited the parent teacher, warm start and base evaluations. Unavailable outcomes retain their stage status. [Horizon, inference and mixture review](../artifacts/reports/policy-axes-92cc9aec3c26/index.html)
+
+```bash
+python -m rechunk.reporting.axis_review \
+  --suite artifacts/manifests/policy-axes-92cc9aec3c26/suite.json
+```

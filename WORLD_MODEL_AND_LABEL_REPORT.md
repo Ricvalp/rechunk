@@ -1,112 +1,51 @@
-# World models and corrective labels
+# World-model and corrective-label report
 
-pilot · pipeline seeds 17. The episode split is fixed across fitted components. A command spans 0.1 s. The central teacher uses the deterministic residual state model, with the training-only joint support index. Candidate selection and physical evaluation use separate artifacts. All tables use development conditions.
+## What happened on original Push-T
 
-| condition | seed | training labels passed | accepted improved | rejected improved |
-| --- | --- | --- | --- | --- |
-| single_route | 17 | 139/256 | 37/37 | 26/27 |
-| pusht | 17 | 79/256 | 16/19 | 28/45 |
+The state model followed the pusher much more accurately than the block. Some optimized commands improved real rejoining even when the model rejected them. The student experiments measure whether that gain carried through to task completion. [Development gallery](artifacts/reports/pilot-63fcf6f1f574/index.html) · [Full development forecast and teacher tables](artifacts/reports/pilot-63fcf6f1f574/WORLD_MODEL_AND_LABEL_REPORT.md)
 
-## What the measurements cover
+All strict Push-T fitting used the same 185 original training episodes and train-only normalization. Ten other complete episodes supplied validation diagnostics and a final eleven were reserved for frozen evaluation. Both toy datasets contain 180/10/10 episodes. The number of windows, generated labels and repeated supervised presentations are separate from these physical data counts. [Dataset card](DATASET_CARD.md) · [Actual split IDs](artifacts/splits/pusht.json)
 
-Episode counts refer to original physical trajectories. Forecast means weight source episodes equally. The fixed physical audit cohorts use generated baseline-reviser chunks. Optimizer gain is the decrease in normalized squared terminal-history plus follow-through discrepancy, excluding the edit penalty. Positive gain means closer physical rejoining. Each case starts from a fresh verified replay. Some branches end before the fixed horizon.
+## Recorded and counterfactual forecasts
 
-## single_route · seed 17
+The table gives episode-balanced mean error ten native commands ahead on development demonstrations. The state ensemble row uses its validation-selected member. Position errors are native coordinate units and angular error uses the wrapped difference in degrees.
 
-180 train, 10 validation, 10 test episodes. 9,143 measured training transitions. Dataset SHA-256 `b21ea4cf67c773c47df72bf2bc7fe519ea79a5f9445bd126b6166b2a2d08bf33`. [Episode IDs](artifacts/splits/single_route.json) · [Indexed gallery](artifacts/reports/pilot-63fcf6f1f574/single_route/s17/report/index.html)
+| Push-T predictor | pusher position | block position | block angle (°) |
+| --- | --- | --- | --- |
+| state | 0.8498 | 15.75 | 8.888 |
+| ensemble | 1.455 | 15.86 | 9.104 |
+| lewm | 60.03 | 34.01 | 36.34 |
+| persistence | 91.53 | 13.03 | 10.29 |
+| velocity | 89.75 | 12 | 8.278 |
 
-### Recorded forecasts
+Increasing a fixed-direction command perturbation from 0 to 20 units raised median block endpoint error from 11.30 to 12.71 on the physical cohort. Median maximum reached-history kNN distances were 0.161 and 0.173. Fresh and revision proposals reached 0.168 and 0.182 respectively. The optimizer reached 0.179 and had median block error 12.32, compared with 14.79 on natural R chunks. These distributions overlap. A small pusher error or support distance alone gave limited information about block error. [Support and error by command distribution](artifacts/reports/pilot-63fcf6f1f574/pusht/s17/report/figures/local.png) · [Identical-commands comparison including DINO](artifacts/reports/pilot-63fcf6f1f574/pusht/s17/physical_model_comparison/index.html)
 
-Ten-command endpoint errors, in metres and metres per second. P90 is the window-level 90th percentile for position. The gallery gives every native horizon and phase, worst cases and denominators.
+At ten steps the learned state predictor had 15.75 units of average block error on recorded commands. Constant-velocity extrapolation had 12.00. The scratch visual model had 34.01. The separately adapted generic DINO model received 160 task-specific updates with frozen externally pretrained features. It had 44.81 units of block error on its smaller 24-case recorded-command evaluation; compare the models on identical commands in the counterfactual supplement. [Real-frame reconstruction versus recursive prediction](artifacts/reports/pilot-63fcf6f1f574/pusht/s17/visual_review/index.html) · [Model families, reliability and data-efficiency screen](docs/WORLD_MODELS.md)
 
-| predictor | position | velocity | P90 position | episodes | windows |
-| --- | --- | --- | --- | --- | --- |
-| state | 0.002019 | 0.00123 | 0.003553 | 10 | 79 |
-| ensemble | 0.0015 | 0.0008928 | 0.002457 | 10 | 79 |
-| persistence | 0.5756 | 0.3653 | 0.7251 | 10 | 79 |
-| velocity | 0.207 | 0.3653 | 0.3141 | 10 | 79 |
-| linear | 6.011e-08 | 3.173e-08 | 1.096e-07 | 10 | 79 |
+## Acceptance and physical execution
 
-Train-only linear reference design and conditioning. `{'rank': 7, 'features': 7, 'condition': 8.9955624341337, 'singular_values': [160.79732161343904, 156.88877610622737, 95.60881429278284, 43.55885174987955, 32.683327538768296, 29.771516190375564, 17.875182657094673], 'rows': 9143}`.
+Development cohorts were fixed before filtering. ΔG is the normalized full-history and fixed follow-through cost of unchanged expert commands minus that of the alternative, both from the same physical branch. The table gives actual improvements over comparable measured endpoints. All three development cohorts contained 64 cases.
 
-### Perturbations, frozen proposals and optimized commands
-
-Each cell reports the median over cases with a measured ten-command endpoint. The k-nearest distance is the median case maximum along the actual reached trajectory and also includes cases truncated by termination. Fixed and smooth perturbations share directions and durations.
-
-| commands | measured / selected | position | velocity | actual kNN | predicted kNN |
-| --- | --- | --- | --- | --- | --- |
-| F | 64/64 | 0.00197 | 0.001144 | 0.07947 | 0.07889 |
-| R | 64/64 | 0.002669 | 0.003102 | 0.09304 | 0.09265 |
-| optimizer | 64/64 | 0.002696 | 0.001411 | 0.1053 | 0.1053 |
-| perturb-0-fixed | 64/64 | 0.002061 | 0.00123 | 0.07864 | 0.07862 |
-| perturb-0.125-fixed | 64/64 | 0.002782 | 0.002689 | 0.1354 | 0.1359 |
-| perturb-0.125-smooth | 64/64 | 0.0029 | 0.00227 | 0.143 | 0.1436 |
-| perturb-0.25-fixed | 64/64 | 0.005709 | 0.005064 | 0.2374 | 0.2384 |
-| perturb-0.25-smooth | 64/64 | 0.005 | 0.003769 | 0.257 | 0.2578 |
-| perturb-0.5-fixed | 64/64 | 0.01183 | 0.00998 | 0.4639 | 0.4665 |
-| perturb-0.5-smooth | 64/64 | 0.009367 | 0.007563 | 0.5281 | 0.5266 |
-| unchanged | 64/64 | 0.002645 | 0.00217 | 0.09251 | 0.09238 |
-
-### Production coverage and verified physical changes
-
-139/256 training candidates passed, from 116/180 attempted source episodes. Accepted phases {'approach': 78, 'exit': 16, 'passing': 45}. Overlapping rejection counts {'joint_support': 95, 'ensemble_spread': 98, 'member_agreement': 2, 'already_adequate': 2, 'absolute_improvement': 3}. [Thresholds, sequential funnel and signed-margin record pointers](artifacts/synthetic_training/pilot-63fcf6f1f574/single_route/s17/labels/manifest.json).
-
-| decision | attempted | comparable | physically improved | median predicted ΔG | median measured ΔG |
-| --- | --- | --- | --- | --- | --- |
-| accepted | 37 | 37 | 37 | 0.0006938 | 0.0007745 |
-| rejected | 27 | 27 | 26 | 0.005017 | 0.006065 |
-
-Gallery selection uses a seeded random case, median and largest measured improvements, largest predicted optimism, and the first rejection. [fixed random (case-018)](artifacts/development_diagnostics/pilot-63fcf6f1f574/single_route/s17/audit/case-018.json) · [median actual gain (case-019)](artifacts/development_diagnostics/pilot-63fcf6f1f574/single_route/s17/audit/case-019.json) · [largest actual gain (case-023)](artifacts/development_diagnostics/pilot-63fcf6f1f574/single_route/s17/audit/case-023.json) · [largest model optimism (case-021)](artifacts/development_diagnostics/pilot-63fcf6f1f574/single_route/s17/audit/case-021.json) · [first rejection (case-001)](artifacts/development_diagnostics/pilot-63fcf6f1f574/single_route/s17/audit/case-001.json).
-
-The exact-equation reference improved 64/64 comparable physical branches under the same action/edit bounds. Median exact ΔG was 0.001591. Its commands were evaluation-only.
-
-## pusht · seed 17
-
-185 train, 10 validation, 11 test episodes. 22,793 measured training transitions. Dataset SHA-256 `8159651e053c0a1b556f63d22944026ec793073ef29e0c68a733775c3ec0366e`. [Episode IDs](artifacts/splits/pusht.json) · [Indexed gallery](artifacts/reports/pilot-63fcf6f1f574/pusht/s17/report/index.html)
-
-### Recorded forecasts
-
-Ten-command endpoint errors, in native Push-T coordinates and degrees. P90 is the window-level 90th percentile for position. The gallery gives every native horizon and phase, worst cases and denominators.
-
-| predictor | position | block_position | angle_degrees | P90 position | episodes | windows |
+| condition | labels accepted | source train episodes | accepted improved | median ΔG | rejected improved | median ΔG |
 | --- | --- | --- | --- | --- | --- | --- |
-| state | 0.8498 | 15.75 | 8.888 | 1.434 | 10 | 92 |
-| ensemble | 1.455 | 15.86 | 9.104 | 2.587 | 10 | 92 |
-| lewm | 60.03 | 34.01 | 36.34 | 94.57 | 10 | 92 |
-| persistence | 91.53 | 13.03 | 10.29 | 164.5 | 10 | 92 |
-| velocity | 89.75 | 12 | 8.278 | 191.5 | 10 | 92 |
+| single_route | 139/256 | 116 | 37/37 | 0.0007745 | 26/27 | 0.006065 |
+| pusht | 79/256 | 74 | 16/19 | 0.000475 | 28/45 | 0.000199 |
+| two_routes | 221/256 | 159 | 63/63 | 0.0005481 | 1/1 | 0.0007079 |
 
-### Perturbations, frozen proposals and optimized commands
+On Push-T, the most frequent failed criterion was the required relative improvement. The unchanged continuation sometimes left little error to correct. The overlapping counts and sequential funnel preserve cases that failed more than one check. Recorded contact counts are a timing proxy. Independent replay gives physical anchor phases for this cohort and shows where the recorded integers differ. [Acceptance and predicted versus measured gain](artifacts/reports/pilot-63fcf6f1f574/pusht/s17/report/figures/teacher.png) · [Replay contact audit](docs/CONTACT_TIMING.md)
 
-Each cell reports the median over cases with a measured ten-command endpoint. The k-nearest distance is the median case maximum along the actual reached trajectory and also includes cases truncated by termination. Fixed and smooth perturbations share directions and durations.
+The fitted linear reference recovers the toy dynamics to numerical precision. On both toy tasks larger local accelerations raised the central predictor’s error. The exact-dynamics and minimum-rejoining witnesses separate a feasible control from a poor solver. On the bounded screen, duplicate elite seeds in the original small-population CEM caused premature variance collapse. The preserved and corrected CEM runs show how much that implementation detail changed acceptance. [Eight configurations, exact witnesses and paired clips](docs/TEACHER_SCREEN.md)
 
-| commands | measured / selected | position | block_position | angle_degrees | actual kNN | predicted kNN |
-| --- | --- | --- | --- | --- | --- | --- |
-| F | 64/64 | 0.7128 | 11.05 | 4.423 | 0.1684 | 0.1747 |
-| R | 64/64 | 0.7322 | 14.79 | 5.702 | 0.1822 | 0.1846 |
-| optimizer | 64/64 | 0.7265 | 12.32 | 6.812 | 0.1791 | 0.1859 |
-| perturb-0-fixed | 64/64 | 0.6994 | 11.29 | 7.618 | 0.1611 | 0.179 |
-| perturb-10-fixed | 64/64 | 0.6912 | 11.99 | 7.828 | 0.1641 | 0.1784 |
-| perturb-10-smooth | 64/64 | 0.6917 | 12.23 | 6.859 | 0.1701 | 0.181 |
-| perturb-2-fixed | 64/64 | 0.701 | 11.37 | 7.674 | 0.1613 | 0.1792 |
-| perturb-2-smooth | 64/64 | 0.6985 | 11.31 | 7.435 | 0.1611 | 0.179 |
-| perturb-20-fixed | 64/64 | 0.6702 | 12.71 | 7.813 | 0.1725 | 0.18 |
-| perturb-20-smooth | 64/64 | 0.6771 | 12.74 | 7.541 | 0.1811 | 0.1797 |
-| perturb-5-fixed | 64/64 | 0.6968 | 11.51 | 8.114 | 0.1629 | 0.1776 |
-| perturb-5-smooth | 64/64 | 0.6977 | 11.33 | 7.735 | 0.1624 | 0.1801 |
-| unchanged | 64/64 | 0.7258 | 12.27 | 6.912 | 0.1798 | 0.1825 |
+## Did natural proposals stay inside the validation support limit?
 
-### Production coverage and verified physical changes
+All 64 verified Push-T physical F and R trajectories and all 64 optimized trajectories stayed below the calibrated joint five-neighbor threshold of 0.552 throughout the ten-command horizon. Substantial block errors remained inside that region. In the single-route toy, 1/64 F, 3/64 R, and 20/64 optimized trajectories crossed the measured threshold of 0.126. Optimization could move the query into sparser regions even when the original generated prefix was nearby. [Every distribution, threshold and measured denominator](artifacts/reports/pilot-63fcf6f1f574/physical-support.json).
 
-79/256 training candidates passed, from 74/185 attempted source episodes. Accepted phases {'sustained_contact': 27, 'free_motion': 32, 'rotation': 12, 'stationary': 2, 'contact_onset': 6}. Overlapping rejection counts {'relative_improvement': 172, 'terminal': 34, 'follow': 63, 'ensemble_spread': 8, 'member_agreement': 2}. [Thresholds, sequential funnel and signed-margin record pointers](artifacts/synthetic_training/pilot-63fcf6f1f574/pusht/s17/labels/manifest.json).
+For the Push-T terminal history, the 0.16 RMS limit spans 14 coordinates. If every other residual vanished, it would admit roughly 61 native units of pusher x error, 39 units of block x error or a 34.8° orientation discrepancy in one pose. Simultaneous errors share that allowance. The filter therefore enforces a weaker physical endpoint condition than a 0.16-unit position tolerance. [Coordinate and follow-through conversions](artifacts/reports/pilot-63fcf6f1f574/physical-support.json)
 
-| decision | attempted | comparable | physically improved | median predicted ΔG | median measured ΔG |
-| --- | --- | --- | --- | --- | --- |
-| accepted | 19 | 19 | 16 | 0.0008048 | 0.000475 |
-| rejected | 45 | 45 | 28 | 0.0006072 | 0.000199 |
+## Case-level evidence
 
-Gallery selection uses a seeded random case, median and largest measured improvements, largest predicted optimism, and the first rejection. [fixed random (case-018)](artifacts/development_diagnostics/pilot-63fcf6f1f574/pusht/s17/audit/case-018.json) · [median actual gain (case-046)](artifacts/development_diagnostics/pilot-63fcf6f1f574/pusht/s17/audit/case-046.json) · [largest actual gain (case-061)](artifacts/development_diagnostics/pilot-63fcf6f1f574/pusht/s17/audit/case-061.json) · [largest model optimism (case-057)](artifacts/development_diagnostics/pilot-63fcf6f1f574/pusht/s17/audit/case-057.json) · [first rejection (case-001)](artifacts/development_diagnostics/pilot-63fcf6f1f574/pusht/s17/audit/case-001.json).
+[Original trajectories and replay verification](artifacts/reports/data-review/index.html) · [State history, rollout loss and demonstration-count screen](artifacts/reports/pusht-state-local-screen-v1-3d359bb44858/index.html) · [Scratch visual readout and recursive forecasts](artifacts/reports/pilot-63fcf6f1f574/pusht/s17/visual_review/index.html) · [Generic image pretraining comparator](artifacts/reports/generic_image_pretraining/generic-dinov2-feature-pusht-v1-456589df22a1/index.html) · [Model families under identical physical commands](artifacts/reports/pilot-63fcf6f1f574/pusht/s17/physical_model_comparison/index.html) · [Validation disagreement and physical forecast error](artifacts/reports/pilot-63fcf6f1f574/pusht/s17/reliability/index.html) · [Teacher screen including original CEM result](artifacts/development_diagnostics/local_pilot-e7f3147b1e03/teacher-screen-1111c9b8b8f7/index.html) · [Corrected CEM comparison](artifacts/development_diagnostics/local_pilot-e7f3147b1e03/teacher-screen-c54be2ef9677/index.html) · [Replayed versus recorded contact timing](artifacts/development_diagnostics/contact_timing/agreement.json) · [Predicted-history control using unchanged expert targets](artifacts/reports/policy-axis-unchanged-target-a44338f5df89/pusht/s17/report/index.html) · [Cache ablations and high-budget DDIM](artifacts/reports/policy-inference-controls-892a9b2cfcc2/index.html) · [Toy stopping and decision-history coverage](artifacts/development_diagnostics/pilot-63fcf6f1f574/toy-stopping/stopping.json) · [Matched horizon, execution and inference comparisons](artifacts/reports/policy-axes-92cc9aec3c26/index.html) · [Compute, information and presentation accounting](artifacts/reports/compute/index.html)
 
-## Reproduction and open work
+[Full development forecast and teacher tables](artifacts/reports/pilot-63fcf6f1f574/WORLD_MODEL_AND_LABEL_REPORT.md) · [Machine-readable job inventory](artifacts/reports/run-ledger.json)
 
-[Exact experiment DAG and caps](artifacts/manifests/pilot-63fcf6f1f574/plan.json) · [Original data and replay videos](artifacts/reports/data-review/index.html)
+[Deferred confirmation conditions, reasons, seeds and job configurations](artifacts/reports/deferred.json)

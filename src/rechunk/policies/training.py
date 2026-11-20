@@ -14,25 +14,67 @@ import numpy as np
 import torch
 
 from .network import TemporalUNet, train_loss
-from .records import Anchors, data_ids, file_digest, load_labels, make_batch, reject_evaluation_path, require_original, verify_ids
+from .records import (
+    Anchors,
+    data_ids,
+    file_digest,
+    load_labels,
+    make_batch,
+    reject_evaluation_path,
+    require_original,
+    verify_ids,
+)
 from .sampling import FrozenPolicy, build_chains, model_digest, read_completed, write_json
 
 
-DEFAULTS = dict(method="W0", H=16, K=4, L=2, M=8, seed=0, steps=10000, batch_size=64, width=64,
-                device="cpu", lr=0.0003, ema_decay=0.995, weight_decay=1e-6, sigma_c=0.1,
-                synthetic_fraction=0.25, bank_refresh=1000, bank_batch=64, checkpoint_interval=500,
-                diffusion_steps=100, clip_grad=5.0)
+DEFAULTS = dict(
+    method="W0",
+    H=16,
+    K=4,
+    L=2,
+    M=8,
+    seed=0,
+    steps=10000,
+    batch_size=64,
+    width=64,
+    device="cpu",
+    lr=0.0003,
+    ema_decay=0.995,
+    weight_decay=1e-6,
+    sigma_c=0.1,
+    synthetic_fraction=0.25,
+    bank_refresh=1000,
+    bank_batch=64,
+    checkpoint_interval=500,
+    diffusion_steps=100,
+    clip_grad=5.0,
+)
 
 
 def resolved(cfg):
     cfg = {**DEFAULTS, **cfg}
     if cfg["method"] not in ("W0", "F", "R", "F+C", "R+C", "R+E", "DP"):
         raise ValueError("unknown policy method")
-    positive = ("H", "K", "L", "M", "steps", "width", "batch_size", "bank_refresh", "bank_batch",
-                "checkpoint_interval", "diffusion_steps")
+    positive = (
+        "H",
+        "K",
+        "L",
+        "M",
+        "steps",
+        "width",
+        "batch_size",
+        "bank_refresh",
+        "bank_batch",
+        "checkpoint_interval",
+        "diffusion_steps",
+    )
     if any(type(cfg[k]) is not int or cfg[k] < 1 for k in positive):
         raise ValueError("horizons, widths and training counts must be positive integers")
-    if cfg["H"] <= cfg["K"] or not 0 < cfg["synthetic_fraction"] < 1 or not 0 <= cfg["ema_decay"] < 1:
+    if (
+        cfg["H"] <= cfg["K"]
+        or not 0 < cfg["synthetic_fraction"] < 1
+        or not 0 <= cfg["ema_decay"] < 1
+    ):
         raise ValueError("invalid policy horizon, synthetic fraction, or EMA decay")
     if cfg["method"] == "DP" and cfg["M"] > cfg["diffusion_steps"]:
         raise ValueError("too many DDIM evaluations")
@@ -41,8 +83,13 @@ def resolved(cfg):
 
 def revision():
     try:
-        git = lambda *a: subprocess.check_output(["git", *a], stderr=subprocess.DEVNULL, text=True).strip()
-        return {"git_revision": git("rev-parse", "HEAD"), "git_dirty": bool(git("status", "--porcelain"))}
+        git = lambda *a: subprocess.check_output(
+            ["git", *a], stderr=subprocess.DEVNULL, text=True
+        ).strip()
+        return {
+            "git_revision": git("rev-parse", "HEAD"),
+            "git_dirty": bool(git("status", "--porcelain")),
+        }
     except (OSError, subprocess.CalledProcessError):
         return {"git_revision": None, "git_dirty": None}
 
@@ -83,7 +130,9 @@ def train_policy(ds, cfg, out, *, warm_start=None, labels=None, resume=False, st
     if warm_start is not None:
         reject_evaluation_path(warm_start)
         warm, warm_meta = read_completed(warm_start, ds)
-        if warm["cfg"]["method"] != "W0" or any(warm["cfg"][x] != cfg[x] for x in ("seed", "H", "K", "L", "width")):
+        if warm["cfg"]["method"] != "W0" or any(
+            warm["cfg"][x] != cfg[x] for x in ("seed", "H", "K", "L", "width")
+        ):
             raise ValueError("incompatible shared W0 checkpoint")
         net.load_state_dict(warm["ema"])
         parent_hash = warm_meta["checkpoint_hash"]
@@ -93,29 +142,51 @@ def train_policy(ds, cfg, out, *, warm_start=None, labels=None, resume=False, st
     scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lambda step: 1.0)
     label_id = synthetic["manifest_hash"] if augmented else None
     cfg_hash = hashlib.sha256(json.dumps(cfg, sort_keys=True).encode()).hexdigest()
-    base = {**data_ids(ds), "cfg": cfg, "config_hash": cfg_hash, "warm_start_hash": parent_hash,
-            "label_manifest_hash": label_id, "task": ds.task}
-    meta = {**revision(), **base, "python": platform.python_version(), "torch": str(torch.__version__),
-            "numpy": np.__version__, "device_name": torch.cuda.get_device_name(device) if device.type == "cuda" else platform.processor(),
-            "precision": "float32", "history_dim": anchors.histories.shape[1],
-            "train_episode_ids": [int(e) for e in ds.split["train"]], "original_anchor_count": len(anchors.ids),
-            "parameters": sum(p.numel() for p in net.parameters()), "inherited_targets": inherited_targets,
-            "learning_rate_schedule": "constant", "selection": "prespecified last-step EMA",
-            "action_units": "absolute pusher target" if ds.task == "pusht" else "acceleration",
-            "projection": "per-axis native box [0,512]" if ds.task == "pusht" else "Euclidean ball radius 2.5",
-            "command_interval_seconds": 0.1}
+    base = {
+        **data_ids(ds),
+        "cfg": cfg,
+        "config_hash": cfg_hash,
+        "warm_start_hash": parent_hash,
+        "label_manifest_hash": label_id,
+        "task": ds.task,
+    }
+    meta = {
+        **revision(),
+        **base,
+        "python": platform.python_version(),
+        "torch": str(torch.__version__),
+        "numpy": np.__version__,
+        "device_name": torch.cuda.get_device_name(device)
+        if device.type == "cuda"
+        else platform.processor(),
+        "precision": "float32",
+        "history_dim": anchors.histories.shape[1],
+        "train_episode_ids": [int(e) for e in ds.split["train"]],
+        "original_anchor_count": len(anchors.ids),
+        "parameters": sum(p.numel() for p in net.parameters()),
+        "inherited_targets": inherited_targets,
+        "learning_rate_schedule": "constant",
+        "selection": "prespecified last-step EMA",
+        "action_units": "absolute pusher target" if ds.task == "pusht" else "acceleration",
+        "projection": "per-axis native box [0,512]"
+        if ds.task == "pusht"
+        else "Euclidean ball radius 2.5",
+        "command_interval_seconds": 0.1,
+    }
     bank = None
     bank_history, curve = [], []
     label_counts = np.zeros(len(synthetic["rows"]) if augmented else 0, dtype=np.int64)
     start = 0
     wall_before = 0.0
-    trace = "0"*64
+    trace = "0" * 64
     if resume:
         if not ckpt.is_file():
             raise FileNotFoundError(ckpt)
         state = torch.load(ckpt, map_location="cpu", weights_only=True)
         verify_ids(state, ds)
-        if any(state[k] != base[k] for k in ("config_hash", "warm_start_hash", "label_manifest_hash")):
+        if any(
+            state[k] != base[k] for k in ("config_hash", "warm_start_hash", "label_manifest_hash")
+        ):
             raise ValueError("resume parent or run configuration mismatch")
         net.load_state_dict(state["model"])
         ema.load_state_dict(state["ema"])
@@ -138,27 +209,57 @@ def train_policy(ds, cfg, out, *, warm_start=None, labels=None, resume=False, st
         if device.type == "cuda":
             torch.cuda.synchronize(device)
         elapsed = wall_before + time.perf_counter() - started
-        state = {**base, "history_dim": anchors.histories.shape[1], "model": net.state_dict(), "ema": ema.state_dict(),
-                 "optimizer": optimizer.state_dict(), "scheduler": scheduler.state_dict(), "step": step, "curve": curve,
-                 "flow_rng": flow_rng.get_state(), "torch_rng": torch.get_rng_state(),
-                 "cuda_rng": torch.cuda.get_rng_state(device) if device.type == "cuda" else None,
-                 "sampling_rng": sampling.bit_generator.state, "label_rng": label_sampling.bit_generator.state,
-                 "python_rng": random.getstate(), "bank": torch.from_numpy(bank) if bank is not None else None,
-                 "bank_history": bank_history, "label_counts": torch.from_numpy(label_counts),
-                 "wall_seconds": elapsed, "sampling_trace": trace, "stage_targets": step*cfg["batch_size"]}
+        state = {
+            **base,
+            "history_dim": anchors.histories.shape[1],
+            "model": net.state_dict(),
+            "ema": ema.state_dict(),
+            "optimizer": optimizer.state_dict(),
+            "scheduler": scheduler.state_dict(),
+            "step": step,
+            "curve": curve,
+            "flow_rng": flow_rng.get_state(),
+            "torch_rng": torch.get_rng_state(),
+            "cuda_rng": torch.cuda.get_rng_state(device) if device.type == "cuda" else None,
+            "sampling_rng": sampling.bit_generator.state,
+            "label_rng": label_sampling.bit_generator.state,
+            "python_rng": random.getstate(),
+            "bank": torch.from_numpy(bank) if bank is not None else None,
+            "bank_history": bank_history,
+            "label_counts": torch.from_numpy(label_counts),
+            "wall_seconds": elapsed,
+            "sampling_trace": trace,
+            "stage_targets": step * cfg["batch_size"],
+        }
         torch_save(ckpt, state)
         seen_labels = np.flatnonzero(label_counts)
-        episodes = set(synthetic["rows"][i]["episode_id"] for i in seen_labels) if augmented else set()
-        info = {**meta, "checkpoint_hash": file_digest(ckpt), "status": status, "completed_updates": step,
-                "stage_targets": state["stage_targets"], "original_targets": state["stage_targets"] - int(label_counts.sum()),
-                "synthetic_targets": int(label_counts.sum()), "unique_synthetic_examples_seen": len(seen_labels),
-                "unique_synthetic_episodes_seen": len(episodes), "accepted_example_count": len(label_counts),
-                "sampling_trace": trace, "bank_history": bank_history, "wall_seconds": elapsed,
-                "gpu_hours": elapsed / 3600 if device.type == "cuda" else 0.0, "loss_curve": curve,
-                "label_draw_counts": {synthetic["rows"][i]["example_id"]: int(label_counts[i]) for i in seen_labels}}
+        episodes = (
+            set(synthetic["rows"][i]["episode_id"] for i in seen_labels) if augmented else set()
+        )
+        info = {
+            **meta,
+            "checkpoint_hash": file_digest(ckpt),
+            "status": status,
+            "completed_updates": step,
+            "stage_targets": state["stage_targets"],
+            "original_targets": state["stage_targets"] - int(label_counts.sum()),
+            "synthetic_targets": int(label_counts.sum()),
+            "unique_synthetic_examples_seen": len(seen_labels),
+            "unique_synthetic_episodes_seen": len(episodes),
+            "accepted_example_count": len(label_counts),
+            "sampling_trace": trace,
+            "bank_history": bank_history,
+            "wall_seconds": elapsed,
+            "gpu_hours": elapsed / 3600 if device.type == "cuda" else 0.0,
+            "loss_curve": curve,
+            "label_draw_counts": {
+                synthetic["rows"][i]["example_id"]: int(label_counts[i]) for i in seen_labels
+            },
+        }
         write_json(out / "manifest.json", info)
 
     pending = []
+
     def stop(sig, frame):
         pending.append(sig)
 
@@ -173,23 +274,39 @@ def train_policy(ds, cfg, out, *, warm_start=None, labels=None, resume=False, st
                 bank_seed = int(np.random.SeedSequence([seed, step, 3]).generate_state(1)[0])
                 bank_started = time.perf_counter()
                 bank, _ = build_chains(producer, anchors, bank_seed)
-                bank_history.append(dict(step=step, ema_hash=model_digest(ema), seed=bank_seed,
-                                         bank_hash=hashlib.sha256(bank.tobytes()).hexdigest(),
-                                         seconds=time.perf_counter()-bank_started))
-            total = (step+1)*cfg["batch_size"]
+                bank_history.append(
+                    dict(
+                        step=step,
+                        ema_hash=model_digest(ema),
+                        seed=bank_seed,
+                        bank_hash=hashlib.sha256(bank.tobytes()).hexdigest(),
+                        seconds=time.perf_counter() - bank_started,
+                    )
+                )
+            total = (step + 1) * cfg["batch_size"]
             # Cumulative floors also give exact run-level counts for fractions that
             # are not integral in a single batch. Independent streams pair F+C/R+C.
-            n_synth = int(total*cfg["synthetic_fraction"]) - int(label_counts.sum()) if augmented else 0
-            orig = sampling.integers(len(anchors.ids), size=cfg["batch_size"]-n_synth)
-            syn = label_sampling.integers(len(label_counts), size=n_synth) if n_synth else np.array([], dtype=int)
+            n_synth = (
+                int(total * cfg["synthetic_fraction"]) - int(label_counts.sum()) if augmented else 0
+            )
+            orig = sampling.integers(len(anchors.ids), size=cfg["batch_size"] - n_synth)
+            syn = (
+                label_sampling.integers(len(label_counts), size=n_synth)
+                if n_synth
+                else np.array([], dtype=int)
+            )
             batch = make_batch(anchors, bank, synthetic, orig, syn, cfg)
-            loss = train_loss(net, cfg, *(torch.as_tensor(a, device=device) for a in batch), flow_rng)
+            loss = train_loss(
+                net, cfg, *(torch.as_tensor(a, device=device) for a in batch), flow_rng
+            )
             if not torch.isfinite(loss):
                 # Keep the preceding durable optimizer/RNG/cache boundary for restart.
-                raise FloatingPointError(f"nonfinite policy training loss at update {step+1}")
+                raise FloatingPointError(f"nonfinite policy training loss at update {step + 1}")
             optimizer.zero_grad(set_to_none=True)
             loss.backward()
-            torch.nn.utils.clip_grad_norm_(net.parameters(), cfg["clip_grad"], error_if_nonfinite=True)
+            torch.nn.utils.clip_grad_norm_(
+                net.parameters(), cfg["clip_grad"], error_if_nonfinite=True
+            )
             optimizer.step()
             scheduler.step()
             with torch.no_grad():
@@ -197,10 +314,18 @@ def train_policy(ds, cfg, out, *, warm_start=None, labels=None, resume=False, st
                 decay = min(cfg["ema_decay"], step / (step + 1))
                 torch._foreach_lerp_(list(ema.parameters()), list(net.parameters()), 1 - decay)
             np.add.at(label_counts, syn, 1)
-            trace = hashlib.sha256(bytes.fromhex(trace) + orig.astype("<i8").tobytes() + syn.astype("<i8").tobytes()).hexdigest()
+            trace = hashlib.sha256(
+                bytes.fromhex(trace) + orig.astype("<i8").tobytes() + syn.astype("<i8").tobytes()
+            ).hexdigest()
             completed = step + 1
-            if completed <= 10 or completed % max(1, cfg["steps"]//100) == 0 or completed == cfg["steps"]:
-                curve.append({"step": completed, "targets": total, "loss": float(loss.detach().cpu())})
+            if (
+                completed <= 10
+                or completed % max(1, cfg["steps"] // 100) == 0
+                or completed == cfg["steps"]
+            ):
+                curve.append(
+                    {"step": completed, "targets": total, "loss": float(loss.detach().cpu())}
+                )
             if completed == cfg["steps"]:
                 save(completed, "completed")
             elif completed % cfg["checkpoint_interval"] == 0 or pending or stop_after == completed:
@@ -212,7 +337,9 @@ def train_policy(ds, cfg, out, *, warm_start=None, labels=None, resume=False, st
         if start == cfg["steps"]:
             # Rebuild a possibly interrupted manifest write from the durable checkpoint.
             manifest_path = out / "manifest.json"
-            if not manifest_path.exists() or json.loads(manifest_path.read_text()).get("checkpoint_hash") != file_digest(ckpt):
+            if not manifest_path.exists() or json.loads(manifest_path.read_text()).get(
+                "checkpoint_hash"
+            ) != file_digest(ckpt):
                 save(start, "completed")
     finally:
         for sig, handler in previous.items():

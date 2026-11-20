@@ -72,9 +72,26 @@ The Slurm scripts generate a serialized sequence of stage arrays, with independe
 
 ```bash
 python -m rechunk plan --profile confirmation --dry-run
-# Use the exact plan path printed above.
+confirmation_plan=artifacts/manifests/confirmation-cbc1f1218048/plan.json
+python -m rechunk freeze --plan "$confirmation_plan" --selection-record docs/CONFIRMATION_SELECTION.md
 python scripts/slurm/submit.py --plan "$confirmation_plan"
+# On this workstation, the corresponding local command is:
+# python -m rechunk run --plan "$confirmation_plan"
 # Optional switches: --account, --partition, --gpu-partition, --gpu-resource, --cpus, --mem, --wall.
 ```
 
 A `USR1` or `TERM` during fitting saves progress at an optimizer boundary. Re-executing the identical shard restores optimizer and RNG state and, for a reviser, its generated cache bank. Intermediate output files can exist after an interrupted job. The completed stage record is written after the products have been validated.
+
+## Validate a release
+
+The read-only verifier checks artifact hashes, train-only label parents, validation-derived calibration, exact F+C/R+C target draws, per-case records and local media. It decodes representative GIFs and MP4s. The release ledger also links independent checks for contact timing, toy stopping and physical error under identical commands.
+
+```bash
+python scripts/local/verify_outputs.py \
+  --plan artifacts/manifests/smoke-29c9c4c0b02d/plan.json \
+  --plan artifacts/manifests/pilot-63fcf6f1f574/plan.json
+python -m rechunk.reporting.compute
+python -m rechunk.reporting.release
+```
+
+[All experiment galleries](artifacts/reports/index.html) · [Physical interaction and compute accounting](docs/COMPUTE.md) · [Contact timing](docs/CONTACT_TIMING.md) · [Supervision near the toy goal](docs/TOY_STOPPING.md)

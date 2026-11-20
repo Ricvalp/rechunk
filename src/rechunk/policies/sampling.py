@@ -32,7 +32,9 @@ def read_completed(checkpoint, ds):
     checkpoint = Path(checkpoint)
     manifest = json.loads(checkpoint.with_name("manifest.json").read_text())
     verify_ids(manifest, ds)
-    if manifest.get("status") != "completed" or manifest.get("checkpoint_hash") != file_digest(checkpoint):
+    if manifest.get("status") != "completed" or manifest.get("checkpoint_hash") != file_digest(
+        checkpoint
+    ):
         raise ValueError("incomplete or mismatched policy checkpoint")
     state = torch.load(checkpoint, map_location="cpu", weights_only=True)
     verify_ids(state, ds)
@@ -49,8 +51,10 @@ class FrozenPolicy:
     @torch.inference_mode()
     def _sample(self, hist, padded_cache, mask, noise, M, *, trace=None):
         d = self.device
-        hist, cache, mask, noise = (torch.as_tensor(x, dtype=torch.float32, device=d)
-                                     for x in (hist, padded_cache, mask, noise))
+        hist, cache, mask, noise = (
+            torch.as_tensor(x, dtype=torch.float32, device=d)
+            for x in (hist, padded_cache, mask, noise)
+        )
         normalized = sample_normalized(self.net, self.cfg, hist, cache, mask, noise, M, trace=trace)
         native = project(self.ds.task, self.ds.norm.decode_action(normalized))
         if not torch.isfinite(native).all():
@@ -74,12 +78,14 @@ class FrozenPolicy:
             native = np.asarray(cache)
             if single:
                 native = native[None]
-            if native.shape != (len(hist), H-K, 2):
+            if native.shape != (len(hist), H - K, 2):
                 raise ValueError("incompatible retained cache length or batch size")
             if self.cfg["method"] in ("R", "R+C", "R+E"):
-                padded[:, :H-K] = self.ds.norm.action(native)
-                mask[:, :H-K] = 1
-        result = self._sample(hist, padded, mask, eps, self.cfg["M"] if M is None else M, trace=trace)
+                padded[:, : H - K] = self.ds.norm.action(native)
+                mask[:, : H - K] = 1
+        result = self._sample(
+            hist, padded, mask, eps, self.cfg["M"] if M is None else M, trace=trace
+        )
         return result[0] if single else result
 
 
@@ -99,32 +105,41 @@ def build_chains(policy, anchors, seed, selected=()):
     """Build each trajectory from t=0, with a fresh independent stream per (episode,t)."""
     cfg = policy.cfg
     H, K = cfg["H"], cfg["K"]
-    bank = np.zeros((len(anchors.ids), H-K, 2), np.float32)
+    bank = np.zeros((len(anchors.ids), H - K, 2), np.float32)
     native_sources = np.zeros_like(bank)
     index = {key: i for i, key in enumerate(anchors.ids)}
     selected = set(selected)
     outputs = {}
     for t, group in sorted(anchors.groups.items()):
         for start in range(0, len(group), cfg["bank_batch"]):
-            indices = group[start:start+cfg["bank_batch"]]
+            indices = group[start : start + cfg["bank_batch"]]
             ids = [anchors.ids[i] for i in indices]
             seeds = [decision_seed(seed, e, t) for e, t in ids]
-            noise = np.stack([np.random.default_rng(s).standard_normal((H, 2), dtype=np.float32) for s in seeds])
+            noise = np.stack(
+                [np.random.default_rng(s).standard_normal((H, 2), dtype=np.float32) for s in seeds]
+            )
             use_cache = t > 0 and cfg["method"] in ("R", "R+C", "R+E")
-            chunks = policy.sample(anchors.histories[indices], native_sources[indices] if use_cache else None, noise)
+            chunks = policy.sample(
+                anchors.histories[indices], native_sources[indices] if use_cache else None, noise
+            )
             for j, (e, at) in enumerate(ids):
-                successor = index.get((e, at+K))
+                successor = index.get((e, at + K))
                 if successor is not None:
                     suffix = chunks[j, K:]
                     native_sources[successor] = suffix
                     bank[successor] = policy.ds.norm.action(suffix)
                 if (e, at) in selected:
-                    outputs[(e, at)] = dict(chunk=chunks[j].tolist(), proposal_seed=seeds[j],
-                                             source_cache=native_sources[indices[j]].tolist() if use_cache else [])
+                    outputs[(e, at)] = dict(
+                        chunk=chunks[j].tolist(),
+                        proposal_seed=seeds[j],
+                        source_cache=native_sources[indices[j]].tolist() if use_cache else [],
+                    )
     return bank, outputs
 
 
-def generate_proposals(ds, checkpoint, cases, *, seed, split="train", out=None, device="cpu", final_frozen=False):
+def generate_proposals(
+    ds, checkpoint, cases, *, seed, split="train", out=None, device="cpu", final_frozen=False
+):
     require_original(ds)
     if split not in ("train", "validation", "test") or (split == "test" and not final_frozen):
         raise ValueError("use a declared development or explicitly frozen final split")
@@ -142,10 +157,15 @@ def generate_proposals(ds, checkpoint, cases, *, seed, split="train", out=None, 
     if not set(cases).issubset(anchors.ids):
         raise ValueError("proposal requires an in-bounds recorded decision anchor")
     _, available = build_chains(policy, anchors, seed, cases)
-    provenance = {**data_ids(ds), "proposal_checkpoint_hash": file_digest(checkpoint),
-                  "source_split": split, "source_kind": "frozen_policy_proposal",
-                  "chain_seed": seed, "method": cfg["method"],
-                  **{k: cfg[k] for k in ("H", "K", "M", "L")}}
+    provenance = {
+        **data_ids(ds),
+        "proposal_checkpoint_hash": file_digest(checkpoint),
+        "source_split": split,
+        "source_kind": "frozen_policy_proposal",
+        "chain_seed": seed,
+        "method": cfg["method"],
+        **{k: cfg[k] for k in ("H", "K", "M", "L")},
+    }
     rows = [{**provenance, "episode_id": e, "t": t, **available[(e, t)]} for e, t in cases]
     if out is not None:
         write_json(out, rows)

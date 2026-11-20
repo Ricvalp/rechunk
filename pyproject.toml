@@ -10,7 +10,7 @@ requires-python = ">=3.11,<3.12"
 dependencies = [
  "numpy==1.26.4", "scipy>=1.13,<1.16", "torch==2.10.0", "pillow>=10",
  "zarr==2.18.7", "numcodecs==0.15.1", "pyyaml>=6", "matplotlib==3.10.8",
- "imageio-ffmpeg==0.6.0", "pymunk==6.2.1", "pygame==2.6.1", "shapely==2.0.7",
+ "imageio-ffmpeg==0.6.0", "markdown>=3.6,<4", "pymunk==6.2.1", "pygame==2.6.1", "shapely==2.0.7",
  "opencv-python-headless==4.11.0.86", "scikit-image==0.25.2", "gymnasium>=0.29,<2",
  "pytest>=8,<10"
 ]
@@ -23,3 +23,9 @@ rechunk = "rechunk.cli:main"
 testpaths = ["tests"]
 [tool.uv]
 environments = ["sys_platform == 'linux' and platform_machine == 'x86_64'"]
+
+[tool.setuptools.package-data]
+"rechunk.environments.original_pusht" = ["LICENSE", "README.md"]
+
+[tool.setuptools.data-files]
+"share/rechunk-corrective/licenses" = ["docs/licenses/lewm-MIT.txt"]

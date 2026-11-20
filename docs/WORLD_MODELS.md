@@ -52,3 +52,28 @@ For each scratch visual checkpoint, compare recorded RGB, decoded held-out real 
 uv run --frozen python -m rechunk.models.visual_review --plan artifacts/manifests/pilot-63fcf6f1f574/plan.json
 uv run --frozen python -m rechunk.models.reliability --plan artifacts/manifests/pilot-63fcf6f1f574/plan.json
 ```
+
+## Same-branch counterfactual comparison across model families
+
+The model comparison reuses 64 verified Push-T physical audit cases from ten original validation episodes. For each case and command variant, all models predict the archived actual command sequence from the same pre-prefix observations. Source A uses the original recorded camera context. Source B requires a saved marker-free camera context from the development rollout. The secondary analysis fitted no parameters and issued zero new simulator commands.
+
+At ten commands, the state model's episode-weighted block error increased from 15.31 native units under the recorded commands to 16.70 under a fixed-direction 20-unit prefix change. On the archived optimizer branches, the state MLP, selected bootstrap member and scratch LeWM errors were 16.43, 16.04 and 34.16. The separate generic DINOv2 pilot yielded 42.61. The state predictor had 17.01 units of error on 52 moving endpoints and 14.18 on 12 stationary endpoints. Actual motion is defined as at least one native unit of displacement from the physical anchor. The mean joint support distance immediately before the tenth optimizer command was 0.141 on actual reached histories and 0.158 on the central model's predicted histories. The same commands evaluated on scratch LeWM's predicted histories yielded 0.189. The report provides signed native direction and applied-perturbation diagnostics; directions were set per case, so source-case mix limits directional inference. [Paired counterfactual measurements and six synchronized videos](../artifacts/reports/pilot-63fcf6f1f574/pusht/s17/physical_model_comparison/index.html) · [Frozen parent checkpoints and budget](../artifacts/manifests/pilot-63fcf6f1f574/physical_model_comparison/plan.json)
+
+```bash
+UV_PROJECT_ENVIRONMENT=/tmp/rechunk-generic-venv uv run --frozen --extra generic-pretraining \
+  python -m rechunk.models.counterfactuals \
+  --plan artifacts/manifests/pilot-63fcf6f1f574/plan.json \
+  --generic-plan artifacts/manifests/generic-dinov2-feature-pusht-v1-456589df22a1/plan.json
+```
+
+Non-finite prefix states, invalid generated numerical values and failed numerical optimizations produce a rejected attempt with a failure stage and null corrective target. A previously verified finite incumbent can survive a subsequent gradient failure. Where the initial model forecast is usable, its unchanged objective stays in the record. At a verified evaluation anchor, an unavailable learned correction leaves the paired gain undefined. Physical unchanged or exact-reference branches with valid issued commands still run. The case index records partial and omitted branches explicitly. Conditional empirical calibration with failed numerical cases is unavailable for filtering. Developer errors such as mismatched horizons and wrong dataset parents still stop the affected computations.
+
+## Read-only artifact integrity
+
+`scripts/local/verify_outputs.py` checks every completed stage and its dependency hashes, original dataset payloads, split membership, normalizer parents, and versioned calibration inputs. It independently recomputes validation joint-support thresholds using train-only neighbors. It verifies accepted examples byte-for-byte against attempted records and independently replays the original/synthetic anchor sampling streams for matched students. It follows relative HTML links and decodes representative MP4 frames and GIF metadata. Final results require a matching frozen selection receipt. The verifier prints failures without repairing artifacts.
+
+```bash
+uv run --frozen python scripts/local/verify_outputs.py \
+  --plan artifacts/manifests/smoke-29c9c4c0b02d/plan.json \
+  --plan artifacts/manifests/pilot-63fcf6f1f574/plan.json
+```

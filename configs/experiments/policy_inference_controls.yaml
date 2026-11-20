@@ -1,0 +1,14 @@
+task: pusht
+pipeline_seed: 17
+conditions:
+  - {method: DP, M: 32, cache: native}
+  - {method: R, M: 8, cache: absent}
+  - {method: R, M: 8, cache: stale}
+  - {method: R+C, M: 8, cache: absent}
+  - {method: R+C, M: 8, cache: stale}
+reference_M: 8
+reset_count: 12
+pulse_magnitudes: [0, 10]
+caps: {training_runs: 0, teacher_configurations: 0, native_steps: 36000, gpu_hours: 0, max_concurrent_jobs: 1, cpu_lane_hours: 0.8}
+estimated_cpu_lane_hours: 0.20
+budget_basis: "Primary pilot uses 12 shared resets, 300 native commands per episode and CPU batch-one sampling. 120 extra episodes × 300 gives 36,000 native steps. One of the five comparisons uses four times the reference denoiser calls. Native M=8 references and their timing are read from named completed parent shards."
