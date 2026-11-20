@@ -1,6 +1,6 @@
 # Compute and information budget
 
-Receipt snapshot at 2026-11-20T16:08:13+00:00. The three-task primary development pilot used **0.0459 GPU-designated hours**, **4.68 CPU-stage minutes** and **360,571 simulator steps**. The frozen Push-T confirmation has 37 of 51 stage receipts marked complete. [Exact per-stage times, native counters and manifests](../artifacts/reports/compute/index.html) · [Machine-readable accounting](../artifacts/reports/compute/ledger.json)
+Receipt snapshot at 2026-11-20T16:31:52+00:00. The three-task primary development pilot used **0.0459 GPU-designated hours**, **4.68 CPU-stage minutes** and **360,571 simulator steps**. The frozen Push-T confirmation has 51 of 51 stage receipts marked complete. [Exact per-stage times, native counters and manifests](../artifacts/reports/compute/index.html) · [Machine-readable accounting](../artifacts/reports/compute/ledger.json)
 
 ## Work recorded by the released experiments
 
@@ -11,15 +11,18 @@ Stage times are elapsed seconds. GPU stages follow the one-device reservation us
 | [smoke](../artifacts/manifests/smoke-29c9c4c0b02d/plan.json) | 13/2/0/0/0 | 0.00 | 14.34 | partial (1 stages metered) | 4,480 | 6,240 | 0 |
 | [first_pilot](../artifacts/manifests/local_pilot-e7f3147b1e03/plan.json) | 53/0/0/0/0 | 58.65 | 79.56 | partial (3 stages metered) | 792,000 | 345,600 | 28,800 |
 | [pilot](../artifacts/manifests/pilot-63fcf6f1f574/plan.json) | 53/0/0/0/0 | 165.15 | 280.71 | 360,571 | 3,504,000 | 1,344,000 | 115,200 |
-| [confirmation](../artifacts/manifests/confirmation-cbc1f1218048/plan.json) | 37/0/1/13/0 | 559.39 | 713.93 | 478,894 | 8,320,000 | 3,520,000 | 320,000 |
+| [confirmation](../artifacts/manifests/confirmation-cbc1f1218048/plan.json) | 51/0/0/0/0 | 884.36 | 1,071.63 | 719,045 | 11,520,000 | 5,280,000 | 480,000 |
 | [axis short-H](../artifacts/manifests/policy-axis-short-H-2f024f093c23/plan.json) | 19/0/0/0/0 | 58.54 | 167.75 | 138,932 | 0 | 448,000 | 38,400 |
-| [axis long-H](../artifacts/manifests/policy-axis-long-H-0b9ac1dd8217/plan.json) | 0/0/0/19/0 | 0.00 | 0.00 | — | 0 | 0 | 0 |
-| [axis short-K](../artifacts/manifests/policy-axis-short-K-2efb3c4d003b/plan.json) | 0/0/0/19/0 | 0.00 | 0.00 | — | 0 | 0 | 0 |
-| [axis long-K](../artifacts/manifests/policy-axis-long-K-2c66596ef8a2/plan.json) | 2/0/0/17/0 | 0.00 | 0.00 | 0 | 0 | 0 | 0 |
+| [axis long-H](../artifacts/manifests/policy-axis-long-H-0b9ac1dd8217/plan.json) | 19/0/0/0/0 | 51.43 | 159.37 | 117,505 | 0 | 448,000 | 38,400 |
+| [axis short-K](../artifacts/manifests/policy-axis-short-K-2efb3c4d003b/plan.json) | 19/0/0/0/0 | 59.45 | 195.11 | 132,757 | 0 | 448,000 | 38,400 |
+| [axis long-K](../artifacts/manifests/policy-axis-long-K-2c66596ef8a2/plan.json) | 19/0/0/0/0 | 48.34 | 144.74 | 135,791 | 0 | 448,000 | 38,400 |
 | [axis two-evaluations](../artifacts/manifests/policy-axis-two-evaluations-cc6710eb04bb/plan.json) | 19/0/0/0/0 | 67.10 | 130.43 | 135,418 | 0 | 396,800 | 38,400 |
-| [axis four-evaluations](../artifacts/manifests/policy-axis-four-evaluations-d97aecdec193/plan.json) | 0/0/0/19/0 | 0.00 | 0.00 | — | 0 | 0 | 0 |
+| [axis four-evaluations](../artifacts/manifests/policy-axis-four-evaluations-d97aecdec193/plan.json) | 19/0/0/0/0 | 44.63 | 139.54 | 136,032 | 0 | 396,800 | 38,400 |
 | [axis unchanged-target](../artifacts/manifests/policy-axis-unchanged-target-a44338f5df89/plan.json) | 20/0/0/0/0 | 7.09 | 22.94 | 15,264 | 0 | 57,600 | 19,200 |
-| [axis mixture](../artifacts/manifests/policy-axis-mixture-4619ae4f917e/plan.json) | 0/0/0/23/0 | 0.00 | 0.00 | — | 0 | 0 | 0 |
+| [axis mixture](../artifacts/manifests/policy-axis-mixture-4619ae4f917e/plan.json) | 23/0/0/0/0 | 28.48 | 89.96 | 60,734 | 0 | 215,040 | 92,160 |
+| [Matched-budget M=2 Push-T confirmation](../artifacts/manifests/confirmation-10104ca47ed2/plan.json) | 0/0/0/51/0 | 0.00 | 0.00 | — | 0 | 0 | 0 |
+| [Longer-execution Push-T confirmation](../artifacts/manifests/confirmation-93d858d3ce0a/plan.json) | 0/0/0/51/0 | 0.00 | 0.00 | — | 0 | 0 | 0 |
+| [Three-seed toy confirmation](../artifacts/manifests/confirmation-6c64a2c99027/plan.json) | 0/0/0/102/0 | 0.00 | 0.00 | — | 0 | 0 | 0 |
 
 Only stages with a closed timer contribute elapsed time or draws. A skipped stage can incur setup time. Axis receipts that link cached parent outputs contribute their own overhead and zero new training draws. The early smoke and first local pilot predate the stage-level native counter. A zero on a later report receipt cannot recover their simulator use. Rollout-only step counts can still be recovered from individual evaluation indexes. Re-rendered receipts record the most recent render. Initial renders, retries, interactive checks and missing standalone analysis timers have incomplete accounting.
 
@@ -30,14 +33,14 @@ The early evaluation indexes alone recover smoke 766, first_pilot 27,282 native 
 | stage | pilot receipts | GPU s | CPU s | native steps | confirmation receipts | GPU s | CPU s | native steps |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | integrity | 3 | 0.00 | 0.24 | 96 | 3 | 0.00 | 0.70 | 96 |
-| wm | 7 | 50.67 | 0.00 | 0 | 5 | 172.80 | 0.00 | 0 |
-| recorded | 10 | 7.67 | 0.00 | 0 | 7 | 10.86 | 0.00 | 0 |
-| proposals | 3 | 1.87 | 0.00 | 0 | 2 | 2.94 | 0.00 | 0 |
-| labels | 3 | 0.00 | 37.76 | 0 | 2 | 0.00 | 251.25 | 0 |
-| audit | 3 | 0.00 | 47.56 | 124,992 | 2 | 0.00 | 70.86 | 135,552 |
-| policy | 18 | 104.93 | 0.00 | 0 | 12 | 372.79 | 0.00 | 0 |
-| evaluate | 3 | 0.00 | 154.48 | 235,483 | 2 | 0.00 | 362.95 | 343,246 |
-| report | 3 | 0.00 | 40.68 | 0 | 2 | 0.00 | 28.18 | 0 |
+| wm | 7 | 50.67 | 0.00 | 0 | 6 | 313.53 | 0.00 | 0 |
+| recorded | 10 | 7.67 | 0.00 | 0 | 9 | 16.82 | 0.00 | 0 |
+| proposals | 3 | 1.87 | 0.00 | 0 | 3 | 4.34 | 0.00 | 0 |
+| labels | 3 | 0.00 | 37.76 | 0 | 3 | 0.00 | 380.38 | 0 |
+| audit | 3 | 0.00 | 47.56 | 124,992 | 3 | 0.00 | 106.21 | 203,328 |
+| policy | 18 | 104.93 | 0.00 | 0 | 18 | 549.67 | 0.00 | 0 |
+| evaluate | 3 | 0.00 | 154.48 | 235,483 | 3 | 0.00 | 542.71 | 515,621 |
+| report | 3 | 0.00 | 40.68 | 0 | 3 | 0.00 | 41.64 | 0 |
 
 The labels stage covers offline model optimization and filtering. The audit stage covers paired physical verification. Evaluation also includes student audits, and reporting includes milestone rendering. Cache refresh time is a subset of the policy stage. Stage receipts expose payload hashes, native counters and unchanged configuration settings.
 
@@ -68,10 +71,15 @@ The table uses the primary H=16, K=B=4, L=2, follow-through=2 and R=2. The ledge
 | pilot/two_routes/s17 | 256 | 221 | 159 | 448,000 | 38,400 |
 | confirmation/pusht/s17 | 1024 | 410 | 176 | 1,760,000 | 160,000 |
 | confirmation/pusht/s43 | 1024 | 325 | 155 | 1,760,000 | 160,000 |
+| confirmation/pusht/s89 | 1024 | 429 | 177 | 1,760,000 | 160,000 |
 | axis short-H/pusht/s17 | 256 | 88 | 77 | 448,000 | 38,400 |
+| axis long-H/pusht/s17 | 256 | 94 | 83 | 448,000 | 38,400 |
+| axis short-K/pusht/s17 | 256 | 177 | 141 | 448,000 | 38,400 |
+| axis long-K/pusht/s17 | 256 | 92 | 83 | 448,000 | 38,400 |
 | axis two-evaluations/pusht/s17 | 256 | 67 | 64 | 396,800 | 38,400 |
+| axis four-evaluations/pusht/s17 | 256 | 75 | 71 | 396,800 | 38,400 |
 
-The primary pilot accepted 439 labels from 768 proposals across 349 task-qualified source episodes. Completed frozen label stages currently supply 735 labels from 2048 attempts across 182 unique Push-T source episodes, using an episode union across seeds.
+The primary pilot accepted 439 labels from 768 proposals across 349 task-qualified source episodes. Completed frozen label stages currently supply 1164 labels from 3072 attempts across 185 unique Push-T source episodes, using an episode union across seeds.
 
 A draw means one sampled H-command policy target. World-model draws sample a measured training window per batch item, independently of policy draws. Per-member bootstrap repetition, supervised native-target presentations, cache rebuilds, per-checkpoint warm-start budgets and distinct synthetic examples actually drawn are in the ledger. A shared W0 stage counts once in plan totals. A method’s complete training history includes its inherited W0 draws. Accepted-source episode IDs give the across-seed union for each dataset. Proposal generation, offline acceptance and supervised resampling add no independently observed physical transitions.
 
@@ -111,7 +119,7 @@ The runner times one call that returns an H-command chunk and executes up to K c
 
 ## Resources, concurrent work and supplemental analyses
 
-The primary and confirmation configure CUDA float32 training, CPU evaluation and 3 PyTorch CPU threads per process on an NVIDIA RTX 5000 Ada Generation. The registered DAG receipts show a peak of 3 live stages, with up to 3 CPU stages or 2 GPU-designated stages concurrently. Co-running stages covered 465.2 elapsed seconds, including 125.6 s with a GPU- and a CPU-assigned stage and 339.6 s with multiple CPU stages. GPU-designated stages overlapped for 0.001 s, including 0.000 s after excluding inherited stages and CPU reference forecasts. One recorded overlap involved axis short-H pusht/s17/evaluate and confirmation pusht/s43/evaluate and smoke single_route/s17/report. These are lower bounds for host contention. Independent diagnostics, report renderers, other users and active stages with unclosed timers can share the host. Every receipt carries its environment revision, dirty flag, library versions and precision.
+The primary and confirmation configure CUDA float32 training, CPU evaluation and 3 PyTorch CPU threads per process on an NVIDIA RTX 5000 Ada Generation. The registered DAG receipts show a peak of 3 live stages, with up to 3 CPU stages or 2 GPU-designated stages concurrently. Co-running stages covered 658.3 elapsed seconds, including 174.0 s with a GPU- and a CPU-assigned stage and 484.3 s with multiple CPU stages. GPU-designated stages overlapped for 0.001 s, including 0.000 s after excluding inherited stages and CPU reference forecasts. One recorded overlap involved axis short-H pusht/s17/evaluate and confirmation pusht/s43/evaluate and smoke single_route/s17/report. These are lower bounds for host contention. Independent diagnostics, report renderers, other users and active stages with unclosed timers can share the host. Every receipt carries its environment revision, dirty flag, library versions and precision.
 
 | supplement | GPU stage s | CPU stage s | native steps | timing scope |
 | --- | --- | --- | --- | --- |
@@ -128,6 +136,10 @@ The primary and confirmation configure CUDA float32 training, CPU evaluation and
 | [Cache ablations and high-budget DDIM](../artifacts/reports/policy-inference-controls-892a9b2cfcc2/index.html) | — | 55.56 | 36,000 | One shared CPU lane with three PyTorch threads. Case timers sum to 55.56 wall s and 165.90 process CPU s. Peak one-minute host load 4.38. Gallery rendering is outside the timer. |
 | [Toy stopping and decision-history coverage](../artifacts/development_diagnostics/pilot-63fcf6f1f574/toy-stopping/stopping.json) | — | — | 0 | Reanalysis of saved observations and predictions. |
 | [Matched horizon, execution and inference comparisons](../artifacts/reports/policy-axes-92cc9aec3c26/index.html) | — | — | — | Stage costs already appear in the policy-axis rows. |
+| [Measured contact phases on frozen Push-T test anchors](../artifacts/final_prediction_tests/confirmation-cbc1f1218048/contact_timing/summary.json) | — | 0.41 | 1,511 | Exactly one replay for each of eleven frozen test episodes. Replay timer excludes subsequent joins to each pipeline seed. |
+| [Frozen forecast reliability, seed 17](../artifacts/reports/confirmation-cbc1f1218048/pusht/s17/reliability/index.html) | — | — | 0 | Reanalysis of saved observations and predictions. |
+| [Frozen forecast reliability, seed 43](../artifacts/reports/confirmation-cbc1f1218048/pusht/s43/reliability/index.html) | — | — | 0 | Reanalysis of saved observations and predictions. |
+| [Frozen forecast reliability, seed 89](../artifacts/reports/confirmation-cbc1f1218048/pusht/s89/reliability/index.html) | — | — | 0 | Reanalysis of saved observations and predictions. |
 
 ## Resource forecast for the alternate frozen conditions
 

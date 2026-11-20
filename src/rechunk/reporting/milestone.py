@@ -380,7 +380,11 @@ def publish(plan, destination, extra_links=()):
     ]:
         (dst / name).write_text("\n\n".join(doc) + "\n")
     index = run.root / "reports" / run.run_id / "index.html"
-    section = "<h1>ReCHUNK development experiments</h1><p>Select a task to inspect forecasts, the complete case index, optimizer traces, movie previews and policy rollouts.</p>"
+    heading = "Frozen confirmation experiments" if run.final else "Development experiments"
+    section = (
+        f"<h1>{heading}</h1><p>Select a task and pipeline seed to inspect forecasts, "
+        "the complete case index, optimizer traces, movie previews and policy rollouts.</p>"
+    )
     section += (
         "<ul>"
         + "".join(

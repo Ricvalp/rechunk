@@ -279,3 +279,43 @@ def test_final_student_rollout_references_validation_only_after_probe():
         final(dict(row, evaluation_source="A"))
     with pytest.raises(ValueError):
         final(dict(row, episode_id=0))
+
+
+def test_confirmation_requires_explicit_reset_pairing_before_seed_means():
+    from types import SimpleNamespace
+    from rechunk.reporting.confirmation import validate_cohort
+
+    methods = ("F", "R", "F+C", "R+C", "DP")
+    cfg = dict(
+        condition=dict(H=16, K=4), evaluation_seed_base=90, rollout_cases=2, evaluation_M=[8]
+    )
+    job = dict(id="pusht/s3/evaluate", seed=3, task="pusht")
+    run = SimpleNamespace(
+        c=cfg,
+        record=lambda name: dict(
+            status="completed", outputs={"policy": {"sha256": name.rsplit("/", 1)[1]}}
+        ),
+    )
+    entries = [
+        dict(
+            method=m,
+            training_seed=3,
+            seed=s,
+            H=16,
+            K=4,
+            M=8,
+            disturbance=d,
+            success=False,
+            status="completed",
+            checkpoint_hash=m,
+        )
+        for m in methods
+        for s in (90, 91)
+        for d in (0, 10)
+    ]
+    validate_cohort(run, job, entries)
+    # Equal marginal denominators alone would miss this duplicated ID.
+    with pytest.raises(ValueError, match="incomplete or duplicate"):
+        validate_cohort(run, job, [*entries[:-1], dict(entries[-1], seed=90)])
+    with pytest.raises(ValueError, match="checkpoint"):
+        validate_cohort(run, job, [*entries[:-1], dict(entries[-1], checkpoint_hash="other")])

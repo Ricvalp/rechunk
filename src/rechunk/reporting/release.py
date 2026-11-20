@@ -11,6 +11,7 @@ import yaml
 
 from rechunk.artifacts import file_hash, read, write_json
 from rechunk.runner import Run
+from .axis_review import review as review_axes
 from .cohorts import export
 from .gallery import fmt
 from .milestone import mdtable, publish
@@ -35,11 +36,16 @@ def release(root, dst, config):
     runs = getruns()
     pilot = runs["pilot"]
     confirm = runs["confirmation"]
-    supplements = [
-        (name, root / path)
-        for name, path in catalog["supplements"].items()
-        if (root / path).exists()
-    ]
+    axis_page = review_axes(root / catalog["policy_axes"])
+
+    def listed_links(group):
+        return [
+            (name, root / path)
+            for name, path in catalog.get(group, {}).items()
+            if (root / path).exists()
+        ]
+
+    development_links = listed_links("supplements")
 
     def page(run):
         return root / "reports" / run.run_id / "index.html"
@@ -53,9 +59,13 @@ def release(root, dst, config):
     suite = read(root / catalog["policy_axes"])
     axes = {x["name"]: Run(root / x["path"]) for x in suite["entries"]}
     complete = lambda r: all(r.record(j)["status"] in ("completed", "not-run") for j in r.jobs)
+    final_ready = complete(confirm)
+    final_links = listed_links("final_supplements") if final_ready else []
+    supplements = development_links + final_links
     for label, r in runs.items():
         if complete(r):
-            publish(r.plan_path, page(r).parent, supplements if label == "pilot" else ())
+            related = {"pilot": development_links, "confirmation": final_links}.get(label, ())
+            publish(r.plan_path, page(r).parent, related)
             export(r)
             support_report(r)
             native_audits(r)
@@ -102,7 +112,6 @@ def release(root, dst, config):
     write_json(root / "reports/deferred.json", deferred)
     write_json(root / "reports" / "run-ledger.json", records)
     legend = link(root / "reports" / "run-ledger.json", "Machine-readable job inventory")
-    final_ready = complete(confirm)
 
     def tag(r, t, s):
         return f"{t}/s{s}/"
@@ -198,6 +207,12 @@ def release(root, dst, config):
             dst / "docs/TEACHER_SCREEN.md", "Eight configurations, exact witnesses and paired clips"
         ),
     ]
+    native_path = page(pilot).parent / "physical-task-metrics.json"
+    native = read(native_path)["pusht/s17/audit"]["decision"]["True"]
+    w.append(
+        f"Among model-accepted development cases, the correction increased actual final block–goal overlap in {native['improved_native_metric']}/{native['comparable_native_endpoints']} paired branches. Median overlap change was {fmt(native['median_difference'])}. Rejoining the recorded history and increasing overlap are distinct measured objectives. "
+        + link(native_path, "Native progress, early termination and swept clearance by branch")
+    )
     w += [
         "## Did natural proposals stay inside the validation support limit?",
         "All 64 verified Push-T physical F and R trajectories and all 64 optimized trajectories stayed below the calibrated joint five-neighbor threshold of 0.552 throughout the ten-command horizon. Substantial block errors remained inside that region. In the single-route toy, 1/64 F, 3/64 R, and 20/64 optimized trajectories crossed the measured threshold of 0.126. Optimization could move the query into sparser regions even when the original generated prefix was nearby. "
@@ -224,8 +239,136 @@ def release(root, dst, config):
                 "Final per-seed forecast and audit tables",
             ),
         ]
+        native_path = page(confirm).parent / "physical-task-metrics.json"
+        native = read(native_path)
+        overlap_rows = []
+        for seed in fs:
+            accepted = native[f"pusht/s{seed}/audit"]["decision"].get("True")
+            if accepted:
+                overlap_rows.append(
+                    [
+                        seed,
+                        accepted["comparable_native_endpoints"],
+                        accepted["improved_native_metric"],
+                        accepted["unchanged_native_metric"],
+                        fmt(accepted["median_difference"]),
+                    ]
+                )
+        if overlap_rows:
+            w.extend(
+                [
+                    "Native block–goal overlap provides a second physical endpoint. The table compares the optimized and unchanged continuations from the same starting state among model-accepted cases. "
+                    + link(native_path, "Physical native scores for both branches"),
+                    mdtable(
+                        [
+                            "seed",
+                            "comparable pairs",
+                            "higher overlap",
+                            "equal overlap",
+                            "median change",
+                        ],
+                        overlap_rows,
+                    ),
+                ]
+            )
+        forecasts = []
+        for seed, d in fd.items():
+            state = d["models"]["state"]["10"]
+            forecasts.append(
+                [
+                    seed,
+                    state["block_position"]["cases"],
+                    fmt(state["position"]["episode_mean"]),
+                    fmt(state["block_position"]["episode_mean"]),
+                    fmt(state["angle_degrees"]["episode_mean"]),
+                    fmt(d["models"]["velocity"]["10"]["block_position"]["episode_mean"]),
+                ]
+            )
+        w.extend(
+            [
+                "On the eleven held-out episodes, the state predictor tracked pusher position closely. The table compares its ten-command forecast with constant-velocity block extrapolation on the same recorded windows. Means give each source episode equal weight.",
+                mdtable(
+                    [
+                        "seed",
+                        "windows",
+                        "pusher error",
+                        "block error",
+                        "angle error (°)",
+                        "constant-velocity block error",
+                    ],
+                    forecasts,
+                ),
+                "The three physical audits used the same 64 unique starting anchors. The model, proposed commands and accepted subset changed with the pipeline seed. Physical replay identified only one unique anchor at contact onset, limiting what can be inferred about that phase. "
+                + link(dst / "docs/FINAL_CONTACT.md", "Measured final contact phases"),
+            ]
+        )
+        coverages = []
+        for seed in fd:
+            path = page(confirm).parent / "pusht" / f"s{seed}/reliability/summary.json"
+            if path.is_file():
+                measured = {
+                    r["distribution"]: r["episode_mean_coverage"]
+                    for r in read(path)["distribution_horizons"]
+                    if r["horizon"] == 10
+                }
+                coverages.append(
+                    [
+                        seed,
+                        *[
+                            f"{100 * measured[k]:.1f}%"
+                            for k in ("expert_test", "F", "R", "optimizer")
+                        ],
+                    ]
+                )
+        if coverages:
+            w.extend(
+                [
+                    "The empirical 90% error bounds were estimated on validation episodes within bins of ensemble spread. The table shows the fraction of ten-command forecasts inside their bound, weighting source episodes equally. The error combines normalized pusher position, block position and block orientation.",
+                    mdtable(
+                        ["seed", "recorded test", "natural F", "natural R", "optimized"], coverages
+                    ),
+                ]
+            )
+    case_examples = []
+    example_runs = [(pilot, t, s0, d) for t, d in pd.items()]
+    if fd:
+        example_runs.append((confirm, "pusht", fs[0], fd[fs[0]]))
+    for run, task, seed, data in example_runs:
+        index = run.output(f"{task}/s{seed}/audit", "cases")
+        files = {Path(v["file"]).stem: index.parent / v["file"] for v in read(index)}
+        directory = page(run).parent / task / f"s{seed}/report"
+        for role in ("largest actual gain", "largest model optimism", "first rejection"):
+            case_id = data["selection"].get(role)
+            if case_id not in files:
+                continue
+            row = read(files[case_id])
+            movie = directory / f"{case_id}-branches.mp4"
+            case_examples.append(
+                [
+                    f"{task} · {run.c['profile']}",
+                    role,
+                    link(movie, case_id) if movie.is_file() else case_id,
+                    "accepted" if row["candidate"]["accepted"] else "rejected",
+                    fmt(row["delta_pred"]),
+                    fmt(row["delta_actual"]),
+                    link(files[case_id], "record"),
+                ]
+            )
     w += [
         "## Case-level evidence",
+        f"These are the prespecified extreme and rejection selections for the first listed pipeline seed ({s0}). Each clip synchronizes the common prefix and physical continuations. The full galleries also include fixed-random and median-gain cases.",
+        mdtable(
+            [
+                "condition",
+                "selection rule",
+                "paired movie",
+                "teacher decision",
+                "predicted ΔG",
+                "actual ΔG",
+                "data",
+            ],
+            case_examples,
+        ),
         " · ".join(link(path, name) for name, path in supplements),
         p_wm + " · " + legend,
     ]
@@ -236,44 +379,76 @@ def release(root, dst, config):
         + link(dst / "docs/POLICIES.md", "Backbone, objective and sampling protocol"),
     ]
 
-    def cell(d, method, pulse):
+    def cell(d, method, pulse, M=8):
         return next(
-            v for v in d["policy"] if v["method"] == method and v["M"] == 8 and v["pulse"] == pulse
+            v for v in d["policy"] if v["method"] == method and v["M"] == M and v["pulse"] == pulse
         )
 
     methods = ["F", "R", "F+C", "R+C", "DP"]
     if fd:
-        aggregate(confirm)
+        final_statistics = read(aggregate(confirm))
+        primary_m = confirm.c["condition"]["M"]
+        primary = {
+            (v["pipeline_seed"], v["disturbance"]): v
+            for v in final_statistics["within_seed"]
+            if v["task"] == "pusht" and v["M"] == primary_m and v["contrast"] == "R+C minus F+C"
+        }
         rows = []
         for seed, d in fd.items():
             for pulse in (0, 10):
-                cs = [cell(d, m, pulse) for m in methods]
+                cs = [cell(d, m, pulse, primary_m) for m in methods]
                 rows.append(
                     [
                         seed,
                         pulse,
                         *[f"{v['successes']}/{v['n']}" if v["n"] else "unavailable" for v in cs],
-                        fmt((cs[3]["successes"] - cs[2]["successes"]) / cs[3]["n"])
-                        if cs[3]["n"] and cs[2]["n"]
-                        else "—",
+                        fmt(primary.get((seed, pulse), {}).get("success_difference")),
                     ]
                 )
         p += [mdtable(["pipeline seed", "pulse", *methods, "R+C − F+C"], rows)]
         ds = [
-            (cell(d, "R+C", 0)["successes"] - cell(d, "F+C", 0)["successes"])
-            / cell(d, "R+C", 0)["n"]
-            for d in fd.values()
-            if cell(d, "R+C", 0)["n"] and cell(d, "F+C", 0)["n"]
+            r["success_difference"]
+            for (_, pulse), r in primary.items()
+            if pulse == 0 and r["success_difference"] is not None
         ]
         if ds:
             p.append(
-                f"The mean nominal R+C minus F+C success difference over {len(ds)} trained pipelines was {100 * np.mean(ds):+.1f} percentage points, spanning {100 * min(ds):+.1f} to {100 * max(ds):+.1f} points across seeds. Each seed used the same 50 final initializations for every method. The table preserves between-seed variability. "
+                f"The mean nominal R+C minus F+C success difference over {len(ds)} trained pipelines was {100 * np.mean(ds):+.1f} percentage points, spanning {100 * min(ds):+.1f} to {100 * max(ds):+.1f} points across seeds. Each fitted method was evaluated on the same {final_statistics['expected_reset_count']} final initializations at each seed. The table preserves between-seed variability. "
                 + link(
                     page(confirm).parent / "POLICY_COMPARISON_REPORT.md",
                     "All per-seed contrasts, paired intervals, exposure and recovery",
                 )
             )
     if fd:
+        contrasts = [
+            r
+            for r in final_statistics["across_seeds"]
+            if r["task"] == "pusht"
+            and r["M"] == primary_m
+            and r["disturbance"] == 0
+            and r["contrast"] in ("F+C minus F", "R+C minus R", "R minus F")
+        ]
+        p.extend(
+            [
+                "The table isolates the effect of adding corrective examples to each policy and the effect of revising with demonstration-only supervision. Entries are differences in nominal success, in percentage points.",
+                mdtable(
+                    ["contrast", *[f"seed {s}" for s in fs], "seed mean"],
+                    [
+                        [
+                            r["contrast"],
+                            *[
+                                f"{100 * r['per_seed'][str(s)]:+.1f}"
+                                if str(s) in r["per_seed"]
+                                else "—"
+                                for s in fs
+                            ],
+                            f"{100 * r['mean_success_difference']:+.1f}",
+                        ]
+                        for r in contrasts
+                    ],
+                ),
+            ]
+        )
         p.append(
             link(
                 page(confirm).parent / "paired-seed-effects.png",
@@ -284,6 +459,51 @@ def release(root, dst, config):
                 page(confirm).parent / "paired-seed-effects.json",
                 "Exported contrasts and disturbance recovery measurements",
             )
+        )
+        example_dir = page(confirm).parent / "pusht" / f"s{fs[0]}/report"
+        reset = confirm.c["evaluation_seed_base"]
+        p.append(
+            f"The first listed final reset ({reset}, training seed {fs[0]}) is shown on a shared physical clock for all five policies. The clips overlay planned and issued actions and retain each terminal frame. "
+            + link(example_dir / f"policies-s{reset}-pulse0.mp4", "Nominal rollout")
+            + " · "
+            + link(example_dir / f"policies-s{reset}-pulse10.mp4", "Four-command disturbance")
+        )
+    if fd:
+        recovery = [
+            x
+            for x in final_statistics["exposure"]
+            if x["M"] == primary_m and x["disturbance"] and x["method"] in ("R+C", "F+C")
+        ]
+        p.append("## Four-command disturbance and observed recovery")
+        p.append(
+            mdtable(
+                [
+                    "seed",
+                    "method",
+                    "exposed / N",
+                    "full pulse",
+                    "recovered",
+                    "post-pulse failures",
+                    "median seconds to success among recovered",
+                ],
+                [
+                    [
+                        x["seed"],
+                        x["method"],
+                        f"{x['exposed']}/{x['n']}",
+                        x["complete_pulse"],
+                        x["recovered"],
+                        ", ".join(
+                            f"{count} {reason}" for reason, count in x["ended_without_success"].items()
+                        ) or ("0" if x["n"] else "—"),
+                        fmt(np.median(x["success_after_pulse_seconds"])) if x["recovered"] else "—",
+                    ]
+                    for x in recovery
+                ],
+            )
+        )
+        p.append(
+            "Recovery time runs from the end of the four-command pulse to native success. Timeouts remain in the failure column. The per-rollout index records the remaining command budget and progress for each exposed episode."
         )
     p += [
         "## Development experiments",
@@ -316,8 +536,53 @@ def release(root, dst, config):
             "Fixed-cohort control and videos",
         ),
     ]
+    if fd:
+        imitation = []
+        for seed in fs:
+            for method in ("F+C", "R+C"):
+                job = f"pusht/s{seed}/evaluate"
+                key = "student-" + method
+                if key not in confirm.record(job).get("outputs", {}):
+                    continue
+                sample = confirm.output(job, key)
+                for r in read(sample)["rejoin_by_stratum"]:
+                    if (r["condition"], r["stratum"], r["source"]) != (
+                        "predicted_history",
+                        "accepted",
+                        "A",
+                    ):
+                        continue
+                    imitation.append(
+                        [
+                            seed,
+                            link(sample, method),
+                            r["cases"],
+                            r["contributing_episodes"],
+                            fmt(r["command_rmse"]["episode_balanced_mean"]),
+                            fmt(r["actual_gain_vs_unchanged"]["episode_balanced_mean"]),
+                        ]
+                    )
+        if imitation:
+            p.extend(
+                [
+                    "On the frozen model-accepted physical cases, each student received the teacher's predicted decision history. The first four commands of one fixed policy sample were compared with the teacher and then physically executed. Command RMSE uses native Push-T units. Negative physical gain means the student rejoined the reference less closely than the unchanged expert continuation. Means weight the contributing source episodes equally.",
+                    mdtable(
+                        [
+                            "seed",
+                            "student records",
+                            "cases",
+                            "episodes",
+                            "teacher command RMSE",
+                            "student physical ΔG",
+                        ],
+                        imitation,
+                    ),
+                ]
+            )
     axis_rows = []
     for name, r in axes.items():
+        if name in {"mixture", "unchanged-target"}:
+            continue
         if complete(r):
             ix = read(r.output("pusht/s17/evaluate", "rollouts"))
             M = r.c["condition"]["M"]
@@ -346,10 +611,51 @@ def release(root, dst, config):
         "Changing H/K/M regenerates the relevant cache chains and teacher proposals. The primary pilot also contains inference-only comparisons at M=2 and 4 using the M=8-trained checkpoints. Training and rollout resources, per-seed numbers, error bars conditional on each trained pipeline, and all saved label IDs are linked in the detailed records. "
         + link(root / catalog["policy_axes"], "Resolved pilot-axis manifests")
         + " · "
+        + link(axis_page, "H, K and M curves with all paired comparisons")
+        + " · "
         + p_policy
         + " · "
         + legend,
     ]
+    if complete(axes["mixture"]):
+        mix = next(
+            arm
+            for arm in read(axis_page.parent / "axis-results.json")["arms"]
+            if arm["name"] == "mixture"
+        )
+        mixture_rows = [
+            [
+                f"{c['synthetic_fraction']:.0%}",
+                c["method_family"],
+                c["synthetic_targets"],
+                c["disturbance"],
+                f"{c['successes']}/{c['observed_resets']}" if c["observed_resets"] else c["status"],
+                fmt(c["mean_terminal_overlap"]),
+            ]
+            for c in sorted(
+                mix["cells"],
+                key=lambda c: (c["synthetic_fraction"], c["method_family"], c["disturbance"]),
+            )
+            if c["method_family"] in ("F+C", "R+C") and c["budget_mode"] == "matched"
+        ]
+        p.extend(
+            [
+                "## Synthetic sampling fraction",
+                "The mixture study reused the primary pilot's 79 accepted labels and the same total number of post-warm targets. The table gives actual synthetic presentations and paired Push-T outcomes at M=8 for seed 17. "
+                + link(axis_page, "Mixture curves, checkpoints and label provenance"),
+                mdtable(
+                    [
+                        "synthetic fraction",
+                        "student",
+                        "synthetic presentations",
+                        "pulse",
+                        "successes / resets",
+                        "mean terminal overlap",
+                    ],
+                    mixture_rows,
+                ),
+            ]
+        )
     # Editorial interpretations below refer to the archived development evidence.
     # Independent reruns always keep their measured tables, even when floating-point,
     # timing or sampling differences change the original research snapshot.

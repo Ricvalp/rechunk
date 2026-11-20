@@ -4,6 +4,8 @@ This repository tests whether a model trained on fixed demonstrations can label 
 
 The experiments cover the original Diffusion Policy Push-T simulator and two inertial-navigation conditions. The primary Push-T data budget is 185 training episodes from the original 206-episode release. Every fitting component starts from scratch except the explicitly separated generic-DINO comparison.
 
+On the frozen Push-T comparison, the fresh policy given corrective targets solved 17, 14 and 13 of 50 paired nominal starts. The policy that revised its previous chunk with the same targets solved 10, 2 and 7. Revision reduced success by an average of 16.7 percentage points across three independent training pipelines. Most accepted teacher corrections improved physical rejoining when executed directly, but their median change in block–goal overlap was zero for each seed. [Paired final results](POLICY_COMPARISON_REPORT.md) · [Synchronized videos and case records](artifacts/reports/index.html)
+
 - [World-model and label results](WORLD_MODEL_AND_LABEL_REPORT.md)
 - [Policy results](POLICY_COMPARISON_REPORT.md)
 - [Dataset and simulator provenance](DATASET_CARD.md)
@@ -20,7 +22,7 @@ The lock targets Linux x86-64, Python 3.11 and PyTorch 2.10. The default setup w
 bash scripts/local/smoke.sh
 ```
 
-To reproduce the first GPU milestone on the original release and both toy variants, use the following commands. Set `RECHUNK_ROOT` or pass `--root` to use a different storage volume. The named manifest path is determined by the experiment YAML, independent of the machine or storage root.
+To reproduce the first GPU milestone on the original release and both toy variants, run `bash scripts/local/first_milestone.sh`. Set `RECHUNK_ROOT` when invoking that script to use a different storage volume. Its component commands for the default artifact root are shown below. The experiment YAML determines the manifest path.
 
 ```bash
 uv sync --locked --python 3.11
@@ -89,9 +91,12 @@ The read-only verifier checks artifact hashes, train-only label parents, validat
 ```bash
 python scripts/local/verify_outputs.py \
   --plan artifacts/manifests/smoke-29c9c4c0b02d/plan.json \
-  --plan artifacts/manifests/pilot-63fcf6f1f574/plan.json
+  --plan artifacts/manifests/pilot-63fcf6f1f574/plan.json \
+  --plan artifacts/manifests/confirmation-cbc1f1218048/plan.json \
+  --completed-axis-suite artifacts/manifests/policy-axes-92cc9aec3c26/suite.json
 python -m rechunk.reporting.compute
 python -m rechunk.reporting.release
+python scripts/local/verify_outputs.py --release-index artifacts/reports/index.html
 ```
 
 [All experiment galleries](artifacts/reports/index.html) · [Physical interaction and compute accounting](docs/COMPUTE.md) · [Contact timing](docs/CONTACT_TIMING.md) · [Supervision near the toy goal](docs/TOY_STOPPING.md)

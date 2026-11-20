@@ -32,3 +32,5 @@ uv run python -m rechunk.evaluation.contact_timing run \
 ```
 
 The `link` subcommand reuses the saved physical traces to stratify another completed development audit without additional simulation. Its output is an evaluation artifact that fitting routines reject.
+
+The same recorded-command rule was subsequently applied to the eleven frozen Push-T test episodes and paired to each final seed’s original audit cohort. [Frozen final measured-phase counts](FINAL_CONTACT.md)

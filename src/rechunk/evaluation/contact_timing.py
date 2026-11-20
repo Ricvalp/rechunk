@@ -5,10 +5,11 @@ from pathlib import Path
 
 import numpy as np
 
-from rechunk.artifacts import digest, file_hash, read, write_json
 from rechunk.accounting import physical_budget
+from rechunk.artifacts import digest, file_hash, read, write_json
 from rechunk.data import Dataset
 from rechunk.environments import make_env
+
 from .common import phase, wrapped
 
 
@@ -24,7 +25,12 @@ def make_plan(ds):
         "split_hash": ds.split_hash,
         "episode_ids": ids,
         "native_commands": count,
-        "caps": {"native_commands": 1140, "gpu_hours": 0, "training_runs": 0, "concurrent_jobs": 1},
+        "caps": {
+            "native_commands": 1140,
+            "gpu_hours": 0,
+            "training_runs": 0,
+            "concurrent_jobs": 1,
+        },
         "setup": "one seeded full recorded-command replay per validation episode, no probes",
         "offsets": [-1, 0, 1, 2],
         "primary_offset": 1,
@@ -123,14 +129,32 @@ def classify(before, after, prev_contact, now_contact):
     return "stationary" if np.linalg.norm(after[:4] - before[:4]) < 0.5 else "free_motion"
 
 
-def link_cohort(ds, traces, out, planpath):
+def link_cohort(ds, traces, out, planpath, *, final_plan=None):
     from rechunk.runner import Run
 
     exp = Run(planpath)
     if exp.final:
-        raise ValueError("only declared development cohorts are eligible here")
+        expected_out = exp.root / "final_prediction_tests" / exp.run_id / "contact_timing"
+        if (
+            final_plan is None
+            or out.resolve() != expected_out.resolve()
+            or final_plan["confirmation_plan_sha256"] != file_hash(exp.plan_path)
+            or final_plan["freeze_receipt_sha256"]
+            != file_hash(exp.plan_path.parent / "frozen.json")
+            or final_plan["split"] != "test"
+            or digest(final_plan) != traces["plan_hash"]
+        ):
+            raise ValueError(
+                "final contact strata require the frozen confirmation and its dedicated final traces"
+            )
+    elif final_plan is not None:
+        raise ValueError("final traces cannot be joined to a development cohort")
     trace_map = {r["episode_id"]: r for r in traces["episodes"]}
+    outputs = {}
     for seed in exp.c["seeds"]:
+        job = f"pusht/s{seed}/audit"
+        if exp.final and exp.record(job)["status"] != "completed":
+            continue
         ip = exp.output(f"pusht/s{seed}/audit", "cases")
         changes = []
         paired = {}
@@ -149,6 +173,8 @@ def link_cohort(ds, traces, out, planpath):
                 )
                 continue
             i, t = c["episode_id"], c["reference_time"]
+            if i not in trace_map or (exp.final and i not in ds.split["test"]):
+                raise ValueError("anchor belongs to another contact cohort")
             ep = ds.episode(i)
             sig = np.array(trace_map[i]["simulated_under_command"])
             previous = int(sig[t - 1] if t else 0)
@@ -198,12 +224,22 @@ def link_cohort(ds, traces, out, planpath):
                 if valid
                 else None,
             }
-        write_json(
+        outputs[seed] = write_json(
             out / (exp.run_id + f"-s{seed}.json"),
             {
                 "source_kind": "simulator_evaluation",
                 "dataset_hash": ds.dataset_hash,
                 "parent_audit_index_sha256": file_hash(ip),
+                **(
+                    {
+                        "split": "test",
+                        "confirmed_plan_sha256": final_plan["confirmation_plan_sha256"],
+                        "contact_plan_hash": digest(final_plan),
+                        "fixed_parent_index": str(ip.relative_to(exp.root)),
+                    }
+                    if final_plan
+                    else {}
+                ),
                 "unchanged_frozen_cases": len(changes),
                 "cohort": changes,
                 "phase_changes": sum(
@@ -214,6 +250,7 @@ def link_cohort(ds, traces, out, planpath):
                 "by_actual_predeclared_reference_transition_phase": summaries,
             },
         )
+    return outputs
 
 
 def main():
@@ -240,7 +277,11 @@ def main():
     metrics = [agreement(traces, k) for k in plan["offsets"]]
     write_json(
         out / "agreement.json",
-        {"plan_hash": digest(plan), "traces_sha256": file_hash(tracepath), "offsets": metrics},
+        {
+            "plan_hash": digest(plan),
+            "traces_sha256": file_hash(tracepath),
+            "offsets": metrics,
+        },
     )
     for parent in args.cohort:
         link_cohort(ds, traces, out, parent)

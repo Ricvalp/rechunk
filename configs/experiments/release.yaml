@@ -18,6 +18,11 @@ supplements:
   Toy stopping and decision-history coverage: development_diagnostics/pilot-63fcf6f1f574/toy-stopping/stopping.json
   Matched horizon, execution and inference comparisons: reports/policy-axes-92cc9aec3c26/index.html
   Compute, information and presentation accounting: reports/compute/index.html
+final_supplements:
+  Measured contact phases on frozen Push-T test anchors: final_prediction_tests/confirmation-cbc1f1218048/contact_timing/summary.json
+  Frozen forecast reliability, seed 17: reports/confirmation-cbc1f1218048/pusht/s17/reliability/index.html
+  Frozen forecast reliability, seed 43: reports/confirmation-cbc1f1218048/pusht/s43/reliability/index.html
+  Frozen forecast reliability, seed 89: reports/confirmation-cbc1f1218048/pusht/s89/reliability/index.html
 deferred:
   - plan: manifests/confirmation-10104ca47ed2/plan.json
     name: Matched-budget M=2 Push-T confirmation

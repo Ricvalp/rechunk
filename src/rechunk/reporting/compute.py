@@ -465,7 +465,14 @@ def forecasts(root, plans, config_dir):
 def supplemental_work(root, catalog, primary):
     rows = []
     parent = (root / primary["plan"]).parent
-    for name, rel in catalog["supplements"].items():
+    entries = [
+        (name, rel)
+        for scope in ("supplements", "final_supplements")
+        for name, rel in catalog.get(scope, {}).items()
+    ]
+    if len({path for _, path in entries}) != len(entries):
+        raise ValueError("A supplemental product is listed more than once in the release")
+    for name, rel in entries:
         p = root / rel
         location = p.parent
         row = {
@@ -543,6 +550,17 @@ def supplemental_work(root, catalog, primary):
             if any("checkpoint" in x for x in entries):
                 c = plan["config"]["model"]
                 row["training_windows"] = c["steps"] * c["batch_size"]
+        elif (
+            location.name == "contact_timing"
+            and "final_prediction_tests" in p.parts
+            and (location / "summary.json").exists()
+        ):
+            measurement = record(location / "summary.json")
+            row.update(
+                cpu_seconds=measurement["trace_cpu_stage_seconds"],
+                native_steps=measurement["physical_native_steps"],
+                scope="Exactly one replay for each of eleven frozen test episodes. Replay timer excludes subsequent joins to each pipeline seed.",
+            )
         elif location.name == "contact_timing" and (location / "traces.json").exists():
             row.update(
                 native_steps=record(location / "traces.json")["physical_native_steps"],
@@ -847,7 +865,7 @@ def make_doc(ledger, root, dest, gallery):
             ],
             [
                 [
-                    link(s["product"], s["name"]),
+                    link(s["product"], s["name"]) if s["available"] else s["name"] + " (pending)",
                     f(s["gpu_seconds"]),
                     f(s["cpu_seconds"]),
                     "—" if s["native_steps"] is None else f"{s['native_steps']:,}",
@@ -939,9 +957,11 @@ def browser(data, root, out):
 def refresh(root, release_file, dest):
     catalog = yaml.safe_load(release_file.read_text())
     axes = read(root / catalog["policy_axes"])
-    named = [(k, catalog[k]) for k in CORE] + [
-        (f"axis {e['name']}", e["path"]) for e in axes["entries"]
-    ]
+    named = (
+        [(k, catalog[k]) for k in CORE]
+        + [(f"axis {e['name']}", e["path"]) for e in axes["entries"]]
+        + [(e["name"], e["plan"]) for e in catalog.get("deferred", [])]
+    )
     if len({p for _, p in named}) != len(named):
         raise ValueError("release contains the same stage plan more than once")
     envs = {}

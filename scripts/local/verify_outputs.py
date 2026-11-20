@@ -82,7 +82,10 @@ class Verifier:
             self.check_hash(src, rec["sha256"])
         split = read(self.root / "splits" / (task + ".json"))
         ids = split_ids(len(m["lengths"]))
-        require(split["ids"] == ids and split["dataset_hash"] == dsha, f"split changed: {task}")
+        require(
+            split["ids"] == ids and split["dataset_hash"] == dsha,
+            f"split changed: {task}",
+        )
         ids["train"] = ids["train"][: cfg.get("train_limit")]
         norm = read(self.root / "normalizers" / f"{task}-{len(ids['train'])}.json")
         ssha = digest({"dataset_hash": dsha, "ids": ids})
@@ -140,7 +143,8 @@ class Verifier:
                     if ext == ".gif":
                         with Image.open(movie) as im:
                             require(
-                                im.format == "GIF" and im.n_frames > 0 and min(im.size) > 0, movie
+                                im.format == "GIF" and im.n_frames > 0 and min(im.size) > 0,
+                                movie,
                             )
                             im.seek(im.n_frames - 1)
                             im.convert("RGB").load()
@@ -188,7 +192,12 @@ class Verifier:
         # Older manifests store the parameter/parent signature, then bind the
         # numerical support cut to each attempt. Recompute the train-only index
         # and held-out quantiles directly from read-only native arrays as well.
-        key = (str(self.root), parents["split_hash"], c["config"]["L"], c["config"]["k_neighbors"])
+        key = (
+            str(self.root),
+            parents["split_hash"],
+            c["config"]["L"],
+            c["config"]["k_neighbors"],
+        )
         if key not in self.support_cache:
             from scipy.spatial import cKDTree
             from rechunk.data.core import Normalizer
@@ -224,7 +233,8 @@ class Verifier:
             self.support_cache[key] = (distances, len(train))
         distances, n_train = self.support_cache[key]
         require(
-            len(distances) == c["validation_pairs"] and n_train == c["training_pairs"], cal_path
+            len(distances) == c["validation_pairs"] and n_train == c["training_pairs"],
+            cal_path,
         )
         for q, stored in c["support_quantiles"].items():
             np.testing.assert_allclose(
@@ -239,7 +249,7 @@ class Verifier:
         self.count["calibrations"] += 1
         return c
 
-    def labels(self, p, cal, ids, lengths, parents):
+    def labels(self, p, cal, ids, lengths, parents, proposals):
         m = read(p)
         require(
             m["source_kind"] == "model_generated_training_target" and m["source_split"] == "train",
@@ -259,12 +269,38 @@ class Verifier:
         accepted_ids = []
         accepted_digests = {}
         seen = set()
+
+        def proposal_key(r):
+            return r["episode_id"], r["t"], r["proposal_seed"]
+
+        proposed = {proposal_key(r): r for r in proposals}
+        matched = set()
+        require(len(proposed) == len(proposals), f"duplicate frozen proposals: {p}")
         rejection = Counter()
         n = 0
         for lineno, line in enumerate(attempts.open(), 1):
             r = json.loads(line)
             eid = r["episode_id"]
             key = r["example_id"]
+            native_source = proposed.get(proposal_key(r))
+            require(
+                native_source is not None
+                and all(
+                    native_source[k] == r[k]
+                    for k in (
+                        "chunk",
+                        "source_cache",
+                        "proposal_checkpoint_hash",
+                        "chain_seed",
+                    )
+                ),
+                f"{attempts}:{lineno} stored chunk/cache differs from the frozen proposal",
+            )
+            require(
+                proposal_key(r) not in matched,
+                f"{attempts}:{lineno} repeated frozen proposal",
+            )
+            matched.add(proposal_key(r))
             require(
                 eid in ids["train"]
                 and r["source_split"] == "train"
@@ -318,7 +354,8 @@ class Verifier:
                 accepted_digests[key] = hashlib.sha256(line.strip().encode()).digest()
             else:
                 require(
-                    bool(r["rejection_reasons"]), f"{attempts}:{lineno} missing rejection reason"
+                    bool(r["rejection_reasons"]),
+                    f"{attempts}:{lineno} missing rejection reason",
                 )
                 rejection.update(r["rejection_reasons"])
             n += 1
@@ -334,6 +371,7 @@ class Verifier:
             found.append(key)
         require(
             found == accepted_ids
+            and len(matched) == len(proposed)
             and len(found) == m["count"]
             and n == m["attempts"]
             and dict(rejection) == m["overlapping_rejections"],
@@ -373,6 +411,97 @@ class Verifier:
         )
         self.count["sampling_traces"] += 1
 
+    def axis_parent(self, cfg):
+        reference = cfg.get("policy_axis_parent")
+        if reference is None:
+            return None, None, set()
+        from rechunk.policies.pilot_axes import inherited_names
+
+        source = joined(self.root, reference["path"], self.root / "manifests")
+        self.check_hash(source, reference["sha256"])
+        parent = read(source)
+        require(
+            parent["config_hash"] == reference["config_hash"] == digest(parent["config"])
+            and parent["scope"] == "development"
+            and not parent["config"].get("policy_axis_parent"),
+            "invalid shared development producer",
+        )
+        for k in (
+            "world",
+            "policy",
+            "teacher",
+            "production_cases",
+            "audit_cases",
+            "rollout_cases",
+            "evaluation_seed_base",
+            "episode_steps",
+            "train_limit",
+            "central",
+            "device",
+            "evaluation_device",
+        ):
+            require(
+                cfg.get(k) == parent["config"].get(k),
+                f"incompatible inherited parent: {k}",
+            )
+        return source, parent, inherited_names(cfg)
+
+    def shared_evaluation(self, source, base_jid, output, methods, cfg):
+        parent = read(source.parent / "jobs" / base_jid / "stage.json")
+        require(
+            parent["status"] == "completed",
+            f"shared evaluation producer not completed: {base_jid}",
+        )
+        ent = parent["outputs"]["rollouts"]
+        base = joined(self.root, ent["path"], self.root)
+        self.check_hash(base, ent["sha256"])
+
+        def canonical(row, where):
+            d = dict(row)
+            if "file" in d:
+                d["file"] = str(joined(where.parent, d["file"], self.root))
+            return digest(d)
+
+        expected = Counter(
+            canonical(r, base)
+            for r in read(base)
+            if r.get("M") is None or r["M"] in cfg["evaluation_M"]
+        )
+        seen = Counter(canonical(r, output) for r in read(output) if r["method"] not in methods)
+        require(seen == expected, f"shared fixed base rollout records differ: {base_jid}")
+        self.count["inherited_evaluation_rows"] += sum(expected.values())
+
+    def suite(self, suite_path):
+        suite_path = suite_path.resolve(strict=True)
+        suite = read(suite_path)
+        root = suite_path.parents[2]
+        require(suite["scope"] == "development" and not suite["over_budget"], suite_path)
+        skipped = []
+        for e in suite["entries"]:
+            p = joined(root, e["path"], root / "manifests")
+            self.check_hash(p, e["sha256"])
+            plan = read(p)
+            require(
+                plan["config"]["policy_axis_parent"] == suite["parent_plan"]
+                and plan["config"]["axis_name"] == e["name"]
+                and len(plan["jobs"]) == e["jobs"],
+                p,
+            )
+            states = [p.parent / "jobs" / j["id"] / "stage.json" for j in plan["jobs"]]
+            for q in states:
+                if q.exists():
+                    require(
+                        read(q)["status"] not in ("failed", "invalid"),
+                        f"invalid suite stage {q}",
+                    )
+            if any(not q.exists() or read(q)["status"] in ("planned", "running") for q in states):
+                skipped.append(e["name"])
+                continue
+            self.run(p)
+        print(
+            f"Explicit suite {suite_path.parent.name}; as-yet incomplete axes: {', '.join(skipped) if skipped else 'none'}"
+        )
+
     def run(self, p, allow_pending=False):
         p = p.resolve(strict=True)
         plan = read(p)
@@ -399,6 +528,9 @@ class Verifier:
                 "final metrics without matching selection receipt",
             )
             self.count["freeze_receipts"] += 1
+        source, parent_plan, reusable_names = self.axis_parent(cfg)
+        if source:
+            require(not final, "development axes cannot inherit final cases")
         datasets = {t: self.dataset(t, cfg) for t in cfg["tasks"]}
         traces = {}
         labels = {}
@@ -409,7 +541,10 @@ class Verifier:
             prefix = jid.rsplit("/", 1)[0]
             task = j["task"]
             if st != "completed":
-                require(st == "not-run" or allow_pending, f"{jid} status {st}")
+                require(
+                    st == "not-run" or (allow_pending and st in ("planned", "running")),
+                    f"{jid} status {st}",
+                )
                 if st == "not-run":
                     require(bool(j.get("reason")), jid)
                 continue
@@ -420,18 +555,43 @@ class Verifier:
                 and all(j[k] == v for k, v in parents.items()),
                 f"{jid} lineage",
             )
+            name = jid.rsplit("/", 1)[1]
+            producer_plan = p
+            inherited = j.get("inherited_from")
+            if name in reusable_names:
+                require(
+                    inherited == cfg["policy_axis_parent"],
+                    f"undeclared producer: {jid}",
+                )
+                origin = read(source.parent / "jobs" / jid / "stage.json")
+                require(
+                    origin["status"] == "completed"
+                    and origin["config_hash"] == parent_plan["config_hash"]
+                    and origin["outputs"] == j["outputs"]
+                    and all(
+                        origin[k] == j[k]
+                        for k in (*parents, "id", "kind", "seed", "task", "settings")
+                    ),
+                    f"inherited outputs/parents changed: {jid}",
+                )
+                producer_plan = source
+                self.count["inherited_stages"] += 1
+            else:
+                require(inherited is None, f"stage not eligible for inheritance: {jid}")
             for dep in j["dependencies"]:
                 require(
-                    j["parents"][dep] == digest(recs[dep]), f"{jid} parent stage changed: {dep}"
+                    j["parents"][dep] == digest(recs[dep]),
+                    f"{jid} parent stage changed: {dep}",
                 )
             outputs = {}
             for k, v in j["outputs"].items():
                 path = joined(self.root, v["path"], self.root)
                 if not final:
                     require(
-                        not {"final_prediction_tests", "final_policy_tests"}.intersection(
-                            path.parts
-                        ),
+                        not {
+                            "final_prediction_tests",
+                            "final_policy_tests",
+                        }.intersection(path.parts),
                         f"unfrozen access to final results: {path}",
                     )
                 self.check_hash(path, v["sha256"])
@@ -440,7 +600,14 @@ class Verifier:
             if kind == "proposals":
                 for split, path in outputs.items():
                     require(split in ("train", held), path)
+                    expected_r = recs[prefix + "/R"]["outputs"]["policy"]["sha256"]
                     for r in read(path):
+                        require(
+                            r["proposal_checkpoint_hash"] == expected_r
+                            and r["method"] == "R"
+                            and all(r[k] == cfg["condition"][k] for k in ("L", "H", "K", "M")),
+                            path,
+                        )
                         require(
                             r["episode_id"] in ids[split]
                             and r["source_split"] == split
@@ -462,7 +629,10 @@ class Verifier:
                 require(set(tr.get("episode_sample", [])) <= set(ids["train"]), jid)
             if kind == "recorded":
                 for name, r in read(outputs["scores"]).items():
-                    require(r["split"] == held and all(r[k] == v for k, v in parents.items()), jid)
+                    require(
+                        r["split"] == held and all(r[k] == v for k, v in parents.items()),
+                        jid,
+                    )
                     cases = read(
                         joined(outputs["scores"].parent / name, r["cases_file"], self.root)
                     )
@@ -473,17 +643,44 @@ class Verifier:
                     )
             if kind == "labels":
                 cal = self.calibration(
-                    self.root / "calibration" / p.parent.name / prefix / "teacher_calibration.json",
+                    self.root
+                    / "calibration"
+                    / producer_plan.parent.name
+                    / prefix
+                    / "teacher_calibration.json",
                     parents,
                     ids,
                     norm,
                 )
-                manifest, rows = self.labels(outputs["labels"], cal, ids, lengths, parents)
+                pp = recs[prefix + "/proposals"]["outputs"]["train"]
+                proposal_path = joined(self.root, pp["path"], self.root)
+                proposal_rows = read(proposal_path)
+                manifest, rows = self.labels(
+                    outputs["labels"], cal, ids, lengths, parents, proposal_rows
+                )
                 producer = (
                     recs.get(prefix + "/R", {}).get("outputs", {}).get("policy", {}).get("sha256")
                 )
                 if producer is not None:
                     require(manifest["proposal_checkpoint_hash"] == producer, jid)
+                require(
+                    manifest["signature"]
+                    == digest(
+                        [
+                            digest(proposal_rows),
+                            cal["signature"],
+                            manifest["world_model_checkpoint_hash"],
+                            manifest["config"],
+                        ]
+                    ),
+                    f"label dataset producer signature: {jid}",
+                )
+                central = cfg.get("central", "state")
+                require(
+                    cal["central_hash"]
+                    == recs[prefix + "/wm-" + central]["outputs"]["model"]["sha256"],
+                    f"central model checksum: {jid}",
+                )
                 labels[prefix] = (rows, self.sha(outputs["labels"]))
             if kind == "policy":
                 m = read(outputs["training"])
@@ -500,6 +697,25 @@ class Verifier:
                     ),
                     jid,
                 )
+                method = m["cfg"]["method"]
+                require(
+                    method == j["settings"]["method"]
+                    and all(m["cfg"][k] == cfg["condition"][k] for k in ("L", "H", "K")),
+                    jid,
+                )
+                if method != "W0" or inherited is None:
+                    require(m["cfg"]["M"] == cfg["condition"]["M"], jid)
+                if "synthetic_fraction" in j["settings"]:
+                    require(
+                        m["cfg"]["synthetic_fraction"] == j["settings"]["synthetic_fraction"],
+                        jid,
+                    )
+                if method not in ("W0", "DP"):
+                    require(
+                        m["warm_start_hash"]
+                        == recs[prefix + "/warm"]["outputs"]["policy"]["sha256"],
+                        f"wrong shared initialization: {jid}",
+                    )
                 eids = []
                 if m["label_manifest_hash"] is not None:
                     eids, h = labels[prefix]
@@ -522,10 +738,41 @@ class Verifier:
                         )
             if kind == "evaluate":
                 self.index(outputs["rollouts"])
+                if cfg.get("axis_name") in ("unchanged-target", "mixture"):
+                    self.shared_evaluation(
+                        source,
+                        jid,
+                        outputs["rollouts"],
+                        {x["name"] for x in cfg["policy_controls"]},
+                        cfg,
+                    )
+                    for k, v in read(source.parent / "jobs" / jid / "stage.json")[
+                        "outputs"
+                    ].items():
+                        if k.startswith("student-") and k != "student-imitation":
+                            require(
+                                j["outputs"][k] == v,
+                                f"fixed parent student audit mismatch: {k}",
+                            )
+
             if kind == "report":
                 self.html(outputs["gallery"])
         for prefix in {j.rsplit("/", 1)[0] for j in traces}:
-            for left, right in (("F", "R"), ("F+C", "R+C")):
+            pairs = [("F", "R"), ("F+C", "R+C")]
+            # Pair controls within their declared mixture. R+E has the same
+            # sampled histories/caches/IDs as R+C and a different target head.
+            controls = cfg.get("policy_controls", [])
+            for left in controls:
+                if left["method"] == "F+C":
+                    pairs.extend(
+                        (left["name"], right["name"])
+                        for right in controls
+                        if right["method"] == "R+C"
+                        and right["synthetic_fraction"] == left["synthetic_fraction"]
+                    )
+                if left["method"] == "R+E":
+                    pairs.append(("R+C", left["name"]))
+            for left, right in pairs:
                 a, b = traces.get(prefix + "/" + left), traces.get(prefix + "/" + right)
                 if a is not None and b is not None:
                     require(
@@ -550,7 +797,19 @@ class Verifier:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--plan", type=Path, action="append", required=True)
+    parser.add_argument("--plan", type=Path, action="append", default=[])
+    parser.add_argument(
+        "--release-index",
+        type=Path,
+        help="Check the published HTML index and all linked pages, assets and files in this checkout.",
+    )
+    parser.add_argument(
+        "--completed-axis-suite",
+        type=Path,
+        action="append",
+        default=[],
+        help="Verify every finished child of this explicit suite. List pending axes without waiting.",
+    )
     parser.add_argument(
         "--allow-pending",
         action="store_true",
@@ -563,13 +822,28 @@ def main():
         help="Representative MP4s and GIFs per linked HTML page",
     )
     args = parser.parse_args()
+    require(
+        args.plan or args.completed_axis_suite or args.release_index,
+        "supply --plan, --completed-axis-suite or --release-index",
+    )
     require(args.media_samples >= 0, "media sample count must be nonnegative")
     v = Verifier(args.media_samples)
     for p in args.plan:
         v.run(p, args.allow_pending)
+    for suite in args.completed_axis_suite:
+        v.suite(suite)
+    if args.release_index:
+        v.root = Path(__file__).resolve().parents[2]
+        index = args.release_index.resolve(strict=True)
+        require(index.is_relative_to(v.root), "release index must be within this checkout")
+        v.html(index)
     print(
         json.dumps(
-            {**v.count, "unique_files_hashed": len(v.cache), "html_pages": len(v.visited_pages)},
+            {
+                **v.count,
+                "unique_files_hashed": len(v.cache),
+                "html_pages": len(v.visited_pages),
+            },
             sort_keys=True,
         )
     )

@@ -257,6 +257,12 @@ def paired_contrasts(records, *, bootstrap_seed=1001, bootstrap_draws=2000):
                     pipeline_seed=pipeline_seed,
                     contrast=f"{first} minus {second}",
                     shared_initializations=len(common),
+                    successes_only_first=int(np.count_nonzero(differences == 1))
+                    if common
+                    else None,
+                    successes_only_second=int(np.count_nonzero(differences == -1))
+                    if common
+                    else None,
                     missing_from_first=sorted(b.keys() - a.keys()),
                     missing_from_second=sorted(a.keys() - b.keys()),
                     success_difference=float(differences.mean()) if common else None,

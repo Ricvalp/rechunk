@@ -23,11 +23,12 @@ def main():
     for name in ("run", "status", "freeze", "render", "report"):
         p = sub.add_parser(name)
         p.add_argument("--plan", required=True, type=Path)
+        if name == "run":
+            p.add_argument("--job", help="single exact DAG job ID")
+            p.add_argument("--through", help="stop after exact stage name within each task/seed")
         if name in ("run", "render", "report"):
-            p.add_argument("--job", help="single exact DAG job ID (run only)")
             p.add_argument("--task")
             p.add_argument("--seed", type=int)
-            p.add_argument("--through", help="stop after exact stage name within each task/seed")
         if name == "freeze":
             p.add_argument(
                 "--selection-record",
@@ -76,11 +77,31 @@ def main():
 
         write_json(target, {**record, "frozen_at_utc": datetime.now(timezone.utc).isoformat()})
         return
-    if args.job and args.job not in exp.jobs:
-        parser.error("unknown job")
-    if args.job and args.command == "run":
+    if args.task and args.task not in exp.c["tasks"]:
+        parser.error(f"task {args.task!r} is absent from this plan")
+    if args.seed is not None and args.seed not in exp.c["seeds"]:
+        parser.error(f"seed {args.seed} is absent from this plan")
+    if args.command == "run" and args.job:
+        if args.job not in exp.jobs:
+            parser.error("unknown job")
+        if args.through or args.task or args.seed is not None:
+            parser.error("use --job by itself or select stages with --task, --seed and --through")
         exp.run(args.job)
         return
+    through = getattr(args, "through", None)
+    if through:
+        selected = [
+            j
+            for j in exp.jobs.values()
+            if (not args.task or args.task == j["task"])
+            and (args.seed is None or args.seed == j["seed"])
+        ]
+        groups = {(j["task"], j["seed"]) for j in selected}
+        matched = {
+            (j["task"], j["seed"]) for j in selected if j["id"].rsplit("/", 1)[-1] == through
+        }
+        if matched != groups:
+            parser.error(f"stage {through!r} is absent from {sorted(groups - matched)}")
     stopped = set()
     for jid, j in exp.jobs.items():
         group = (j["task"], j["seed"])
@@ -98,7 +119,7 @@ def main():
             exp.run(jid, refresh_report=True)
         else:
             exp.run(jid)
-        if args.through == jid.rsplit("/", 1)[-1]:
+        if through == jid.rsplit("/", 1)[-1]:
             stopped.add(group)
 
 

@@ -77,3 +77,11 @@ uv run --frozen python scripts/local/verify_outputs.py \
   --plan artifacts/manifests/smoke-29c9c4c0b02d/plan.json \
   --plan artifacts/manifests/pilot-63fcf6f1f574/plan.json
 ```
+
+The axis verifier follows each declared development parent and validates inherited stage outputs against that producer. For shared policy evaluations it checks each reused base rollout record after resolving its relative path. It checks same-cohort draw traces for unchanged-target and mixture comparisons. Every saved attempt must contain the frozen proposal's original full chunk, source cache, sampling seed and producer hash. Supply the suite manifest to check every finished axis and list any unfinished ones.
+
+```bash
+uv run --frozen python scripts/local/verify_outputs.py \
+  --plan artifacts/manifests/confirmation-cbc1f1218048/plan.json \
+  --completed-axis-suite artifacts/manifests/policy-axes-92cc9aec3c26/suite.json
+```

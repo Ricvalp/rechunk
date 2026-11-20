@@ -301,3 +301,55 @@ def test_nonfinite_gradient_preserves_unchanged_objective(ds, tmp_path):
     assert row["objectives"]["initial"]["G"] is not None and row["objectives"]["final"] is None
     assert row["history"] is not None and row["unchanged_native"] is not None
     assert row["target"] is None and row["final_commands"] is None
+
+
+def test_world_model_signal_resumes_identically(ds, tmp_path, monkeypatch):
+    """A stopped autoregressive fit repeats neither supervision nor RNG draws."""
+    import os
+    import signal
+    from rechunk.models import training
+
+    cfg = dict(
+        family="state",
+        seed=21,
+        width=12,
+        steps=6,
+        rollout=2,
+        batch_size=7,
+        val_every=2,
+        val_cases=4,
+        val_horizon=3,
+        bootstrap=True,
+        device="cpu",
+    )
+    train(ds, cfg, tmp_path / "direct")
+    actual_validate = training.validate
+    calls = 0
+
+    def interrupt_on_second_validation(*args, **kwargs):
+        nonlocal calls
+        result = actual_validate(*args, **kwargs)
+        calls += 1
+        if calls == 2:
+            os.kill(os.getpid(), signal.SIGUSR1)
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(training, "validate", interrupt_on_second_validation)
+        with pytest.raises(SystemExit, match="optimizer boundary"):
+            train(ds, cfg, tmp_path / "resumed")
+    interrupted = torch.load(tmp_path / "resumed/resume.pt", weights_only=False)
+    assert interrupted["step"] == 2 and interrupted["targets"] == 14
+    train(ds, cfg, tmp_path / "resumed")
+    a, b = [
+        torch.load(tmp_path / name / "resume.pt", weights_only=False)
+        for name in ("resumed", "direct")
+    ]
+    for k in ("step", "targets", "selected_step", "best_score", "episode_sample", "rng", "curve"):
+        assert a[k] == b[k]
+    assert torch.equal(a["torch_rng"], b["torch_rng"])
+    for k in a["model"]:
+        torch.testing.assert_close(a["model"][k], b["model"][k], rtol=0, atol=0)
+    for i, state in a["optimizer"]["state"].items():
+        for k, value in state.items():
+            torch.testing.assert_close(value, b["optimizer"]["state"][i][k], rtol=0, atol=0)

@@ -1,6 +1,6 @@
 # Fixed demonstration datasets
 
-Every task uses complete episodes as the independent data units. The manifests below were generated from the official Push-T archive and two separate deterministic toy collections. Preparation preserves observation and issued-command clocks. A row at time `t` has observation `o[t]` and command `a[t]`. Its measured successor is row `t+1` of the same episode, when present. The last row contributes a command to a policy target when the whole chunk fits. It has no transition target.
+Every task uses complete episodes as the independent data units. The manifests below were generated from the official Push-T archive and two separate deterministic toy collections. Preparation preserves observation and issued-command clocks. A row at time `t` has observation `o[t]` and command `a[t]`. Its observed successor under that command is row `t+1` of the same episode, when present. A causal length-L history ends with `o[t]` and its last issued command is `a[t−1]`. A forward target begins with `a[t]`. The last row contributes a command to a policy target when the whole chunk fits. It has no transition target.
 
 ## Push-T release
 
@@ -30,19 +30,19 @@ Position starts uniformly in [−1.20,−1.00] × [−0.09,0.09] m and velocity 
 
 ## Split, windows and checksums
 
-The fixed NumPy PCG64 permutation uses seed 20261120. Split boundaries use the floors of 90% and 5%. The 40- and 90-episode variants take prefixes of the training order and refit normalization. The table counts potentially valid causal windows at L=2, H=16, K=4, B=4 and two follow-through ticks. Policy rows include episode starts with the initial observation repeated and a masked zero command in normalized units. The teacher drops incomplete starts. Overlapping anchors are repeated views of the same demonstrations. The counts describe available examples before any model training, proposal subsampling or filtering.
+The fixed NumPy PCG64 permutation uses seed 20261120. Split boundaries use the floors of 90% and 5%. The 40- and 90-episode variants take prefixes of the training order and refit normalization. The table counts valid causal windows at L=2, H=16, K=4, B=4 and two follow-through ticks. The all-clock columns permit an anchor at any native row. The decision columns implement the actual policy and proposal schedule `t = 0, K, 2K, …` from each episode start. At a teacher anchor, the next decision occurs at `q=t+K`. Eligibility requires commands through `a[q+H−1]` and measured observations through `o[q+B+L_f]`. Policy rows include episode starts with the initial observation repeated and a masked zero command in normalized units. The teacher drops incomplete starts. Overlapping anchors are repeated views of the same demonstrations. The counts describe available examples before any model training, proposal subsampling or filtering.
 
-| Task | Split | Episodes | Rows | Measured transitions | Policy windows | Teacher windows |
-|---|---|---:|---:|---:|---:|---:|
-| pusht | train | 185 | 22,978 | 22,793 | 20,203 | 19,278 |
-| pusht | validation | 10 | 1,150 | 1,140 | 1,000 | 950 |
-| pusht | test | 11 | 1,522 | 1,511 | 1,357 | 1,302 |
-| single_route | train | 180 | 9,323 | 9,143 | 6,623 | 5,723 |
-| single_route | validation | 10 | 506 | 496 | 356 | 306 |
-| single_route | test | 10 | 513 | 503 | 363 | 313 |
-| two_routes | train | 180 | 9,370 | 9,190 | 6,670 | 5,770 |
-| two_routes | validation | 10 | 567 | 557 | 417 | 367 |
-| two_routes | test | 10 | 501 | 491 | 351 | 301 |
+| Task | Split | Episodes | Rows | Measured transitions | Policy windows, all clocks | Teacher windows, all clocks | Policy decisions | Teacher decisions |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| pusht | train | 185 | 22,978 | 22,793 | 20,203 | 19,278 | 5,116 | 4,746 |
+| pusht | validation | 10 | 1,150 | 1,140 | 1,000 | 950 | 253 | 233 |
+| pusht | test | 11 | 1,522 | 1,511 | 1,357 | 1,302 | 345 | 323 |
+| single_route | train | 180 | 9,323 | 9,143 | 6,623 | 5,723 | 1,724 | 1,364 |
+| single_route | validation | 10 | 506 | 496 | 356 | 306 | 93 | 73 |
+| single_route | test | 10 | 513 | 503 | 363 | 313 | 97 | 77 |
+| two_routes | train | 180 | 9,370 | 9,190 | 6,670 | 5,770 | 1,739 | 1,379 |
+| two_routes | validation | 10 | 567 | 557 | 417 | 367 | 109 | 89 |
+| two_routes | test | 10 | 501 | 491 | 351 | 301 | 93 | 73 |
 
 All arrays passed the structural and finite-value checks. There were no identical complete observation-and-command episode sequences, no missing fields and no exclusions. Each task’s published metadata includes array checksums, actual lengths, raw schema and split IDs. A local normalized observation concatenates train-standardized linear variables with sin and cos of block angle for Push-T. Each issued command coordinate uses its training mean and population standard deviation with a minimum scale of 1e−6. Angular errors use the wrapped angular difference. Subset-specific normalization and split hashes bind checkpoints to the applicable split.
 
@@ -112,7 +112,7 @@ Episode lengths in ID order from zero
 
 ## Measured replay and rendering checks
 
-Each validation episode underwent two independent reconstructions of its entire measured trajectory, with rendering enabled in one. A probe after the midpoint anchor ran in disposable engines. The study rebuilds the original branch by replaying all pre-anchor issued commands from reset. This includes the physics engine’s contact evolution. Source A requires agreement with the recorded history through the probe as well as agreement between the two independent engines. Upstream collector code suggested the integer episode ID as a candidate reset seed. The checks below establish its validity on these measured trajectories. They leave the final test set untouched.
+Each validation episode underwent two independent reconstructions of its entire measured trajectory, with rendering enabled in one. A probe after the midpoint anchor ran in disposable engines. The study rebuilds the original branch by replaying all pre-anchor issued commands from reset. This includes the physics engine’s contact evolution. Source A requires agreement with the recorded history through the probe as well as agreement between the two independent engines. Upstream collector code suggested the integer episode ID as a candidate reset seed. The checks below establish its validity on the validation trajectories. The frozen confirmation subsequently verified its own held-out cases in the separate final evaluation namespace. [Final Push-T contact replay and phase counts](docs/FINAL_CONTACT.md)
 
 | Task | Recorded validation rows | Eligible episodes | Maximum coordinate discrepancy | Maximum angular discrepancy | Render-on/off velocity and reward differences | Verification native commands |
 |---|---:|---:|---:|---:|---:|---:|
