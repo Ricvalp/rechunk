@@ -49,8 +49,13 @@ def model_metadata(path, ds, root):
     }
 
 
-def evaluation_plan(ds, root, checkpoints, references, device):
-    models = {name: model_metadata(path, ds, root) for name, path in checkpoints.items()}
+def evaluation_plan(ds, root, checkpoints, references, device, *, pinned_member=None):
+    models = {
+        name: pinned_member
+        if name == "ensemble" and pinned_member is not None
+        else model_metadata(path, ds, root)
+        for name, path in checkpoints.items()
+    }
     if set(models).intersection(references):
         raise ValueError("A reference and a learned model cannot share a label")
     for name in references:
@@ -161,10 +166,16 @@ def main():
     parser.add_argument(
         "--config", type=Path, default=Path("configs/experiments/trajectory_forecasts.yaml")
     )
-    parser.add_argument(
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument(
         "--checkpoint",
         type=Path,
         help="Evaluate this single selected.pt plus the configured references",
+    )
+    source.add_argument(
+        "--ensemble-run",
+        type=Path,
+        help="Evaluate the best available member of this running or completed ensemble directory",
     )
     parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     parser.add_argument(
@@ -181,15 +192,30 @@ def main():
     cfg = yaml.safe_load(args.config.read_text())
     root = args.root.resolve()
     checkpoints = {k: (root / v).resolve() for k, v in cfg["checkpoints"].items()}
-    if args.checkpoint:
+    ds = Dataset.open(root, cfg["task"])
+    pinned_member = None
+    if args.ensemble_run:
+        from .trajectory_checkpoint import resolve_ensemble_best
+
+        path, pinned_member = resolve_ensemble_best(args.ensemble_run.resolve(), ds, root)
+        checkpoints = {"ensemble": path}
+    elif args.checkpoint:
         checkpoints = {"checkpoint": args.checkpoint.resolve()}
     if any(
         not name or not name.replace("-", "").replace("_", "").isalnum() for name in checkpoints
     ):
         parser.error("Use alphanumeric checkpoint labels with optional hyphens and underscores")
-    ds = Dataset.open(root, cfg["task"])
     torch.set_num_threads(min(3, torch.get_num_threads()))
-    plan = evaluation_plan(ds, root, checkpoints, cfg["references"], args.device)
+    plan = evaluation_plan(
+        ds, root, checkpoints, cfg["references"], args.device, pinned_member=pinned_member
+    )
+    if args.ensemble_run:
+        best = plan["models"]["ensemble"]
+        print(
+            f"Evaluating ensemble member {best['selected_member']} at update "
+            f"{best['selected_update']:,} (checkpoint {best['checkpoint_hash'][:12]})",
+            flush=True,
+        )
     ident = plan["evaluation_id"]
     directory = root / "development_diagnostics" / ident
     directory.mkdir(exist_ok=True, parents=True)

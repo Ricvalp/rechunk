@@ -46,6 +46,16 @@ uv run --locked python -m rechunk.models.trajectory_eval --checkpoint artifacts/
 
 The first command uses the checkpoint paths in `configs/experiments/trajectory_forecasts.yaml`. For a fresh checkout, train a model first and use the single-checkpoint command with the printed path. Include the generic-pretraining extra for a DINO checkpoint. The evaluator prints the local HTML index and W&B run URL. `--mode offline` keeps W&B media locally and `--predictions-only` saves just the numerical forecasts. Matching checkpoint and dataset hashes let subsequent invocations reuse the arrays.
 
+To evaluate an ensemble during training, pass its run directory. CPU evaluation leaves the GPU available for fitting. For example, from the repository root:
+
+```bash
+uv run --locked python -m rechunk.models.trajectory_eval \
+  --ensemble-run artifacts/checkpoints/rechunk-world-model-forecasts-20261126/pusht/ensemble-s20-536ffb6d849f \
+  --device cpu
+```
+
+After the first validation check, the evaluator can select the lowest recorded validation rollout score across the members trained so far. It copies those weights into an immutable snapshot, prints the member and update, and evaluates all validation episodes. You can repeat the command during fitting to evaluate a new best. Once training finishes, the same command uses the ensemble's final selected checkpoint.
+
 The executed comparison covered 10 episodes, 1,140 recorded transitions and episode durations of 6.6–15.4 s. The table gives Euclidean error of the block origin in the original 512 px arena. The first two columns average over time within each episode, then weight the ten episodes equally. The last column compares the final forecast and measured block position of each episode.
 
 | Checkpoint or reference | One-step mean (px) | Open-loop mean (px) | Open-loop final (px) |

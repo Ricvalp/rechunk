@@ -81,11 +81,15 @@ def publish_trajectory_run(report, manifest, directory, mode):
         curves = read(paths["curves"])
         episodes = read(paths["episodes"])
         config = {**manifest, "publication_content_sha256": content}
+        run_name = f"{manifest['task']} {manifest['split']} whole-trajectory forecasts"
+        ensemble = manifest.get("models", {}).get("ensemble", {})
+        if ensemble.get("source_run"):
+            run_name += f" · member {ensemble['selected_member']} · update {ensemble['selected_update']}"
         with wandb.init(
             project=DEFAULT_PROJECT,
             entity=receipt["entity"],
             id=run_id,
-            name=f"{manifest['task']} {manifest['split']} whole-trajectory forecasts",
+            name=run_name,
             job_type="world-model-evaluation",
             group=f"{manifest['task']}-{manifest['split']}",
             tags=["whole-trajectory", manifest["split"]],
