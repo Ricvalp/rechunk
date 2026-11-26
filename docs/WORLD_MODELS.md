@@ -1,5 +1,38 @@
 # World models and corrective teachers
 
+## Tracking a world-model fit
+
+The standalone trainer and the four presets in `configs/world_model/` enable W&B. The default project is `rechunk-world-model-forecasts-20261126`. Run from the repository root using the existing prepared data and a W&B login.
+
+```bash
+# Full Push-T training split, residual state MLP
+uv run --locked python -m rechunk.models.fit
+
+# Scratch image encoder and latent dynamics, same split and project
+uv run --locked python -m rechunk.models.fit --config configs/world_model/lewm.yaml
+```
+
+The state preset uses CUDA, batches of 256 and a 20,000-update cap with validation every 500 updates. The trainer also logs at update 1, halfway, and at the final update or a saved interruption. Specify `--device cpu` to use a CPU, `--seed 20` for another initialization, or `--val-every 100` for more frequent measurements. For the generic-DINO preset include `uv run --locked --extra generic-pretraining`. The ensemble opens one W&B run for each bootstrap member and groups the five runs together.
+
+| W&B history key | Measurement |
+| --- | --- |
+| `train/prediction_loss` | Predictive loss of the optimizer minibatch used at the logged update, before the update. |
+| `validation/prediction_loss` | The same loss and rollout length on a fixed set of held-out windows, measured after the update and averaged over windows. |
+| `prediction_horizon` | Number of native commands in those two losses. The state preset uses one command during the first 500 updates and two thereafter. |
+| `train/total_loss` | Full optimizer objective. The visual models also log their real-frame pose-readout loss, and scratch LeWM logs SIGReg regularization. |
+| `validation/pose_rms_h01`, … | Decoded normalized-pose RMS by forecast horizon. `validation/mean_pose_rms` is the checkpoint-selection score. Each native command spans 0.1 s. |
+| `forecasts/ep…-t…` | Animated comparison of the recorded trajectory and the model’s recursive pose forecast under identical recorded commands. Update the W&B media panel’s step selector to watch the same case at another checkpoint. |
+
+For a deterministic state model, prediction loss is normalized pose MSE. For a probabilistic state model it is the training likelihood loss. For visual models it is latent-prediction MSE, with the pose readout and regularizer reported separately. Compare visual and state models using the decoded pose metrics. The GIF uses only the initial observed context as model input and defaults to one fixed validation case and 16 forecast commands. To change the media budget, set `wandb: {gif_cases: 2, gif_horizon: 32}` in a copy of the model YAML.
+
+The CLI prints the selected checkpoint path. Its directory contains `curve.json`, `wandb-run.json`, and local copies of each forecast GIF and its native pose/command arrays. Repeating the same invocation resumes an interrupted fit or reuses its completed checkpoint. For a new fit under identical settings, pass an unused `--out` directory. The `train(dataset, config, output)` Python entry point honors the same YAML tracking settings. The historical pilot and confirmation manifests keep their original logging configuration.
+
+Use `--mode offline` to write the W&B history and media locally. The SDK prints the directory to pass to `uv run --locked wandb sync <offline-run-directory>`. Following an offline resume, the most recent segment includes the earlier recorded metrics and GIFs. Use `--mode disabled` for a local fit with tracking switched off.
+
+The first tracked Push-T state MLP (seed 19, all 185 training episodes) stopped at update 11,000. Validation selected update 7,500 using the mean pose RMS over ten commands. The run has 23 matched train/validation loss entries and 23 forecast GIFs for validation episode 56 at command 65. [W&B run](https://wandb.ai/ricvalp/rechunk-world-model-forecasts-20261126/runs/2a3e21522b3d) · [Selected-checkpoint forecast](../artifacts/checkpoints/rechunk-world-model-forecasts-20261126/pusht/state-s19-b97e4aab00b4/forecasts/step-007500/ep056-t0065.gif)
+
+## Dynamics and model selection
+
 All learned transitions operate at the native 0.1 s control interval. A model receives the last L measured observations, L−1 issued commands and the next native command. Policies use the same pose encoding. Each bootstrap member fits its own resample of whole training episodes. Its identity stays fixed through a rollout. The central ensemble option selects the single member with the lowest validation forecast error. The standalone state model can also serve as central predictor with a separately fitted ensemble for disagreement.
 
 The residual SiLU MLP predicts four standardized linear-coordinate increments. For Push-T it additionally rotates the input unit orientation by a predicted angular increment. The optional probabilistic head uses diagonal Gaussian linear-coordinate losses and a von Mises angular likelihood. The training objective unrolls the requested number of native transitions without inserting true intermediate observations. The toy linear reference fits an affine delta model to measured train-only transitions. Its design contains normalized current state, normalized command and a bias. The diagnostics persist design rank, singular values and condition number. Analytic toy coefficients live in a distinct evaluation-only reference.

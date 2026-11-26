@@ -14,6 +14,16 @@ On the frozen Push-T comparison, the fresh policy given corrective targets solve
 - [Policy implementation, cache construction and resume semantics](docs/POLICIES.md)
 - [Teacher optimizer and horizon comparisons](docs/TEACHER_SCREEN.md)
 
+## Train a world model with W&B
+
+From this checkout, the following command trains the state MLP on all 185 original Push-T training episodes and logs to the **rechunk-world-model-forecasts-20261126** project. It uses the prepared `artifacts` directory, the CUDA preset and your W&B login.
+
+```bash
+uv run --locked python -m rechunk.models.fit
+```
+
+Open the run to see `train/prediction_loss`, `validation/prediction_loss`, and the `forecasts` media panel. The GIF follows the same held-out episode, starting observation and command sequence at every validation checkpoint. For a fresh checkout, prepare the data with `uv run --locked python -m rechunk.data prepare --task pusht` first. [Loss definitions, alternative models and offline runs](docs/WORLD_MODELS.md#tracking-a-world-model-fit)
+
 ## First run
 
 The lock targets Linux x86-64, Python 3.11 and PyTorch 2.10. The default setup works on CPU. The named GPU pilots use CUDA. From the repository root run the following command for the self-contained CPU workflow. It collects the single-route demonstrations once, runs the integrity tests, fits very small models, builds and audits labels, evaluates policies, and creates the gallery.

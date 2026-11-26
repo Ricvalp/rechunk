@@ -138,10 +138,11 @@ class Windows:
         )
 
 
-def _train_step(model, h, a, y, images, cfg):
+def _prediction_loss(model, h, a, y, images):
+    """Mean native-step predictive objective, before auxiliary losses or regularization."""
     if isinstance(model, VisualPredictor):
-        # Targets of the representation objective are future encodings. Only the initial
-        # image context and issued commands enter the recurrent transition.
+        # Reference latents are computed per frame. Only initial frames and issued
+        # commands enter the predictor, including when its rollout is scored on validation.
         z_all = model.encode(images)
         z = z_all[:, : model.L]
         prev = h[..., model.d * model.L :]
@@ -151,35 +152,67 @@ def _train_step(model, h, a, y, images, cfg):
             preds.append(zn)
             z = torch.cat((z[:, 1:], zn[:, None]), 1)
             prev = torch.cat((prev, cmd), -1)[..., 2:] if model.L > 1 else prev
-        latent_loss = F.mse_loss(torch.stack(preds, 1), z_all[:, model.L :])
-        reg = (
-            sigreg(z_all, cfg["sigreg_projections"])
-            if model.family == "lewm"
-            else latent_loss.new_zeros(())
-        )
-        # This separate readout optimizer objective cannot update the image encoder
-        # or dynamics. It sees only real encoded training frames and their poses.
-        target = torch.cat((h[:, : model.d * model.L].reshape(len(h), model.L, model.d), y), 1)
-        probe_loss = F.mse_loss(model.decode(z_all.detach()), target)
-        return latent_loss + cfg["sigreg_weight"] * reg + probe_loss, {
-            "latent_mse": float(latent_loss.detach()),
-            "sigreg": float(reg.detach()),
-            "real_frame_readout_loss": float(probe_loss.detach()),
-            "embedding_std": float(z_all.detach().std(0, unbiased=False).mean()),
-        }
+        return F.mse_loss(torch.stack(preds, 1), z_all[:, model.L :]), z_all
+
     ctx = model.start(h)
     losses = []
     for j, cmd in enumerate(a.unbind(1)):
         loss, ctx = model.loss_and_advance(ctx, cmd, y[:, j])
         losses.append(loss)
-    return torch.stack(losses).mean(), {}
+    return torch.stack(losses).mean(), None
+
+
+def _train_step(model, h, a, y, images, cfg):
+    prediction_loss, z_all = _prediction_loss(model, h, a, y, images)
+    if z_all is None:
+        return prediction_loss, {}
+    reg = (
+        sigreg(z_all, cfg["sigreg_projections"])
+        if model.family == "lewm"
+        else prediction_loss.new_zeros(())
+    )
+    # This separate readout objective cannot update the image encoder or dynamics.
+    target = torch.cat((h[:, : model.d * model.L].reshape(len(h), model.L, model.d), y), 1)
+    probe_loss = F.mse_loss(model.decode(z_all.detach()), target)
+    return prediction_loss + cfg["sigreg_weight"] * reg + probe_loss, {
+        "latent_mse": float(prediction_loss.detach()),
+        "sigreg": float(reg.detach()),
+        "real_frame_readout_loss": float(probe_loss.detach()),
+        "embedding_std": float(z_all.detach().std(0, unbiased=False).mean()),
+    }
 
 
 @torch.no_grad()
-def validate(model, windows, selected, cfg):
+def _matching_validation_loss(model, windows, selected, cfg, horizon):
+    # The selection cohort is fixed. If configured supervision extends beyond its
+    # forecast horizon, retain only anchors with measured successors through that horizon.
+    if horizon > windows.horizon:
+        selected = [
+            i
+            for i in selected
+            if windows.table[i, 1] + horizon < len(windows.episodes[windows.table[i, 0]].obs)
+        ]
+    n = len(selected)
+    total = 0.0
+    batch_size = min(64, cfg["batch_size"])
+    for begin in range(0, n, batch_size):
+        ids = selected[begin : begin + batch_size]
+        inputs = windows.batch(ids, horizon, model, isinstance(model, VisualPredictor))
+        loss, _ = _prediction_loss(model, *inputs)
+        total += float(loss) * len(ids)
+    return {
+        "validation_prediction_loss": total / n if n else None,
+        "validation_prediction_windows": n,
+        "validation_prediction_transitions": n * horizon,
+    }
+
+
+@torch.no_grad()
+def validate(model, windows, selected, cfg, *, prediction_horizon=None):
     model.eval()
     hzn = windows.horizon
     rows = []
+    pose_squared_sum = 0.0
     for ids in np.array_split(
         selected, max(1, int(np.ceil(len(selected) / min(64, cfg["batch_size"]))))
     ):
@@ -187,14 +220,25 @@ def validate(model, windows, selected, cfg):
         ctx = model.start(h, None if img is None else img[:, : model.L])
         traj = rollout(model, ctx, a)
         preds = torch.stack([model.current(c.h) for c in traj], 1)
-        errors = (y - preds).square().mean(-1).sqrt()
+        squared = (y - preds).square().mean(-1)
+        errors = squared.sqrt()
+        if prediction_horizon is not None:
+            pose_squared_sum += float(squared.sum(dtype=torch.float64))
         rows.extend(errors.cpu().numpy().tolist())
     avg = np.asarray(rows).mean(0)
-    return {
+    result = {
         "terminal_rms": float(avg[-1]),
         "rms_by_horizon": avg.tolist(),
         "score": float(avg.mean()),
     }
+    if prediction_horizon is not None:
+        result.update(
+            _matching_validation_loss(model, windows, selected, cfg, prediction_horizon),
+            validation_pose_mse=pose_squared_sum / (len(selected) * hzn),
+            validation_pose_horizon=hzn,
+            validation_pose_windows=len(selected),
+        )
+    return result
 
 
 def diagnostic_model(ds, name, L=2):
@@ -232,6 +276,8 @@ def diagnostic_model(ds, name, L=2):
 
 def train(ds, cfg, out_dir):
     check_original(ds)
+    cfg = dict(cfg)
+    tracking = cfg.pop("wandb", None)
     cfg = configure(cfg)
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
@@ -258,6 +304,8 @@ def train(ds, cfg, out_dir):
         members = []
         for m in range(5):
             sub = {**cfg, "family": "state", "seed": cfg["seed"] + m, "bootstrap": True}
+            if tracking is not None:
+                sub["wandb"] = tracking
             path = train(ds, sub, out / f"member_{m}")
             run = read(path.parent / "training.json")
             members.append(
@@ -279,7 +327,12 @@ def train(ds, cfg, out_dir):
         atomic_torch(out / "selected.pt", {**base, "model": m.state_dict()})
         result = m.fit_report
     else:
-        result = _fit(ds, cfg, out, base)
+        from .wandb_tracking import track_world_model
+
+        with track_world_model(ds, cfg, out, signature, tracking) as tracker:
+            result = _fit(ds, cfg, out, base, tracker)
+            if tracker is not None:
+                tracker.finish_metrics(result)
     write_json(
         manifest,
         {
@@ -293,7 +346,16 @@ def train(ds, cfg, out_dir):
     return out / "selected.pt"
 
 
-def _fit(ds, cfg, out, base):
+def _log_validation(tracker, step, row, model):
+    # Media rendering or SDK code can sample torch RNG. Keep the update stream
+    # identical on either side of the checkpoint boundary, including after resume.
+    devices = [model.origin.device] if model.origin.is_cuda else []
+    with torch.no_grad(), torch.random.fork_rng(devices=devices):
+        model.eval()
+        tracker.log_validation(step, row, model)
+
+
+def _fit(ds, cfg, out, base, tracker=None):
     torch.manual_seed(cfg["seed"])
     rng = np.random.default_rng(cfg["seed"])
     ids = list(ds.split["train"])
@@ -331,8 +393,18 @@ def _fit(ds, cfg, out, base):
 
     old_handlers = {s: signal.signal(s, stop) for s in (signal.SIGTERM, signal.SIGUSR1)}
     visual = isinstance(model, VisualPredictor)
+
+    def reached_patience(step):
+        return bool(
+            cfg["patience"] and step >= cfg["min_steps"] and step - selected_step >= cfg["patience"]
+        )
+
     try:
-        for step in range(start + 1, cfg["steps"] + 1):
+        if tracker is not None and log and "train_prediction_loss" in log[-1]:
+            _log_validation(tracker, start, log[-1], model)
+        # A failed upload or termination can interrupt a durable early-stop step.
+        last_step = start if start and reached_patience(start) else cfg["steps"]
+        for step in range(start + 1, last_step + 1):
             model.train()
             sample = rng.integers(len(windows.table), size=cfg["batch_size"])
             hzn = 1 if step <= cfg["warmup_steps"] else cfg["rollout"]
@@ -349,8 +421,34 @@ def _fit(ds, cfg, out, base):
                 or step % cfg["val_every"] == 0
                 or stop_requested
             ):
-                val_metrics = validate(model, val, selected, cfg)
-                log.append({"step": step, "loss": float(loss.detach()), **metrics, **val_metrics})
+                val_metrics = validate(
+                    model,
+                    val,
+                    selected,
+                    cfg,
+                    prediction_horizon=hzn if tracker is not None else None,
+                )
+                row = {"step": step, "loss": float(loss.detach()), **metrics, **val_metrics}
+                if tracker is not None:
+                    kind = (
+                        "latent_mse"
+                        if visual
+                        else (
+                            "state_nll_without_constants"
+                            if model.probabilistic
+                            else "normalized_pose_mse"
+                        )
+                    )
+                    row.update(
+                        prediction_loss_kind=kind,
+                        train_prediction_loss=row["latent_mse"] if visual else row["loss"],
+                        prediction_horizon=hzn,
+                        train_prediction_windows=len(h),
+                        train_prediction_transitions=len(h) * hzn,
+                    )
+                    if visual:
+                        row["sigreg_weighted"] = cfg["sigreg_weight"] * row["sigreg"]
+                log.append(row)
                 snap = {**base, "model": model.state_dict(), "step": step}
                 if val_metrics["score"] < best:
                     best = val_metrics["score"]
@@ -378,15 +476,13 @@ def _fit(ds, cfg, out, base):
                     },
                 )
                 write_json(out / "curve.json", log)
+                if tracker is not None:
+                    _log_validation(tracker, step, row, model)
                 if stop_requested:
                     raise SystemExit(
                         "world model saved at optimizer boundary; rerun identical stage to resume"
                     )
-                if (
-                    cfg["patience"]
-                    and step >= cfg["min_steps"]
-                    and step - selected_step >= cfg["patience"]
-                ):
+                if reached_patience(step):
                     break
     finally:
         for sig, old in old_handlers.items():

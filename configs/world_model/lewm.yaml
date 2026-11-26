@@ -1,4 +1,5 @@
 family: lewm
+wandb: true
 L: 2
 width: 256
 latent_dim: 96

@@ -1,4 +1,5 @@
 family: dino
+wandb: true
 L: 2
 width: 512
 rollout: 2
