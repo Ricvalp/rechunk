@@ -1,12 +1,17 @@
 """Diagnostic horizons can exceed K while retaining the production target indexing."""
 
+import re
+
 import numpy as np
 import pytest
 import torch
+from PIL import Image, ImageDraw
 
+from rechunk.artifacts import read, write_json
 from rechunk.data import Dataset, Episode, Normalizer
 from rechunk.models.dynamics import Predictor
 from rechunk.models.training import lineage
+from rechunk.reporting.corrective_example import write_corrective_examples
 from rechunk.teachers.visual_example import build_visual_example
 
 
@@ -76,3 +81,84 @@ def test_artificial_chunk_target_alignment_and_shared_prefix():
     np.testing.assert_array_equal(chunks[0], chunks[2][:32])
     with pytest.raises(ValueError):
         build_visual_example(ds, predictor, 0, 20, H=64, B=32, K=8)
+
+
+def test_renderer_uses_prefix_relative_steps_and_preserves_demonstration_clocks(
+    tmp_path, monkeypatch
+):
+    ds = Recording()
+    model = ActionFollower("pusht", 2).eval().requires_grad_(False)
+    model.lineage, model.checkpoint_hash = lineage(ds), "test-weights"
+    t, k, b, h = 16, 3, 2, 6
+    q = t + k
+    record = build_visual_example(
+        ds,
+        model,
+        0,
+        t,
+        K=k,
+        B=b,
+        H=h,
+        optimizer_config={"iterations": 1, "restarts": 1},
+    )
+    source = write_json(tmp_path / "archived.json", record)
+    original = source.read_bytes()
+
+    # Inspect the actual text drawn into the GIF, independently of font or rasterizer.
+    labels = []
+    draw_text = ImageDraw.ImageDraw.text
+
+    def capture(draw, position, text, *args, **kwargs):
+        labels.append(text)
+        return draw_text(draw, position, text, *args, **kwargs)
+
+    monkeypatch.setattr(ImageDraw.ImageDraw, "text", capture)
+    report = write_corrective_examples([source], tmp_path / "gallery")
+    (case,) = report["cases"]
+    assert {"prefix start 0", f"anchor {k}", f"target {k + b}", f"end {k + h}"} <= set(
+        labels
+    )
+    frame_steps = [
+        int(match[1])
+        for label in labels
+        if (match := re.match(r"Relative step (\d+)\b", label))
+    ]
+    assert frame_steps == list(range(k + h + 1))
+    with Image.open(case["gif"]) as image:
+        assert image.n_frames == len(frame_steps)
+
+    target = read(case["target"])
+    assert (
+        target["relative_anchor_step"],
+        target["relative_rejoin_target_step"],
+        target["relative_end_observation_step"],
+    ) == (k, k + b, k + h)
+    assert (
+        target["episode_prefix_start"],
+        target["start"],
+        target["rejoin_target_step"],
+    ) == (t, q, q + b)
+    rows = target["rows"]
+    assert [r["relative_command_step"] for r in rows] == list(range(k, k + h))
+    assert [r["demonstration_command_step"] for r in rows] == list(range(q, q + h))
+    assert [r["command_step"] for r in rows] == list(range(q, q + h))
+    assert [r["segment"] for r in rows] == ["optimized"] * b + ["expert_suffix"] * (
+        h - b
+    )
+    np.testing.assert_array_equal(
+        [r["command"] for r in rows], record["commands"]["target"]
+    )
+    np.testing.assert_array_equal(
+        [r["expert"] for r in rows], ds.recording.actions[q : q + h]
+    )
+
+    # The replacement-command table displays the relative clock, including its copied suffix.
+    html = case["html"].read_text()
+    assert re.search(r"<th\b[^>]*>Relative step</th>", html)
+    assert re.findall(
+        r"<tr><td>(\d+)</td><td>(?:Optimized|Expert suffix)</td>", html
+    ) == [str(i) for i in range(k, k + h)]
+    assert source.read_bytes() == original
+    assert read(case["record"]) == record
+    assert record["observation_steps"] == list(range(t, q + h + 1))
+    assert record["command_steps"] == list(range(t, q + h))

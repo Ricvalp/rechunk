@@ -31,9 +31,16 @@ def main():
     )
     parser.add_argument("--episode", type=int, default=56, help="Original validation episode ID")
     parser.add_argument(
-        "--t", type=int, default=16, help="Native step at which to start the artificial chunk"
+        "--t",
+        type=int,
+        default=16,
+        help="Original demonstration step to use as step 0 in the visualization",
     )
+    parser.add_argument("--h", type=int, help="Total commands in the new target (pair with --b)")
     parser.add_argument("--k", type=int, default=8, help="Number of artificial actions to execute")
+    parser.add_argument(
+        "--b", type=int, help="Number of optimized corrective commands (pair with --h)"
+    )
     parser.add_argument(
         "--case",
         type=int,
@@ -51,7 +58,11 @@ def main():
     )
     parser.add_argument("--device", default="cpu")
     args = parser.parse_args()
-    cases = args.case or [(8, 32), (16, 32), (32, 64)]
+    if (args.h is None) != (args.b is None):
+        parser.error("Supply both --h and --b for a single setting")
+    if args.case and args.h is not None:
+        parser.error("Choose either --h and --b for one setting or repeat --case B H")
+    cases = [(args.b, args.h)] if args.h is not None else args.case or [(8, 32), (16, 32), (32, 64)]
     if len(set(map(tuple, cases))) != len(cases):
         parser.error("Use each (B, H) setting once")
     root = args.root.resolve()
@@ -99,7 +110,11 @@ def main():
     with (directory / "build.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         for b, h in cases:
-            print(f"Episode {args.episode}, t={args.t}, K={args.k}, B={b}, H={h}", flush=True)
+            print(
+                f"Episode {args.episode}, H={h}, K={args.k}, B={b}. "
+                f"Prefix starts at 0, correction at {args.k}, rejoin target at {args.k + b}.",
+                flush=True,
+            )
             with physical_budget(0):
                 record = build_visual_example(
                     ds,
