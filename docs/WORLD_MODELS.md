@@ -94,6 +94,25 @@ The teacher logs overlapping rejection reasons and sequential surviving counts. 
 
 Both solvers record forward transition counts. Adam additionally reports transition-equivalents differentiated through in the backward pass. Runtime includes optimizer overhead. Peak RSS and CUDA memory are process high-water marks. Signal checkpointing occurs after the current optimizer update. Restarts restore the exact optimizer and RNG states, model and dataset identities, and validation-cohort definition. Floating-point nondeterminism can arise from hardware and kernels on other accelerators.
 
+## Visualizing a corrective target
+
+Run the standalone diagnostic on a Push-T checkpoint. This command uses seed 20's completed bootstrap member 0 at its best validation update:
+
+```bash
+uv run --locked python scripts/visualize_corrective_targets.py \
+  --checkpoint artifacts/checkpoints/rechunk-world-model-forecasts-20261126/pusht/ensemble-s20-536ffb6d849f/member_0/selected.pt
+```
+
+The script prints a local HTML gallery with animations, action plots and the native-coordinate records. It defaults to the same eight-action prefix in three examples, with `(B,H) = (8,32), (16,32), (32,64)`. Use `--case 16 32` for one example, `--amplitude` to change the artificial perturbation in pixels, or `--episode` and `--t` to change the start. The chosen demonstration must contain the measured state at `t+K+H`. You can also pass `--ensemble-run` and its directory to use the best available member, including during a fit.
+
+The default anchor is step 16 of validation episode 56. The selection function `select_validation_contact_anchor(ds, K=8, H=64)` reproduces this choice from the archived validation contact traces. It selects on contact, space remaining in the demonstration, and subsequent recorded block motion before examining model or optimizer outcomes. [Anchor selection and simulator replay](../src/rechunk/evaluation/corrective_example.py)
+
+A seeded smooth displacement of the demonstration's commands supplies the artificial proposal. The world model starts from recorded history at step 16, executes eight artificial commands and reaches a predicted history at step 24. The existing projected Adam optimizer adjusts the next B expert commands to match the expert **history** at step `24+B`, with an additional two-step follow-through and an action-edit penalty. The H-command corrective target starts at step 24. It contains the B optimized commands followed by the original expert commands from `24+B` onward. The original proposal is a separate H-command chunk that started at step 16.
+
+The unchanged comparison resumes expert commands from the **same predicted history** as the correction. The physical comparison replays the original simulation to the anchor, executes the same artificial prefix, and compares those same continuations from the resulting physical state. These examples are visualization records. Production training and label acceptance retain their own horizon and support rules. [Teacher optimizer](../src/rechunk/teachers/optimization.py)
+
+In this example, the model predicted a smaller block-position error at the requested rejoin time for all three corrections. In the simulator, the eight-action correction reduced this error from 7.63 to 0.89 px. For 16 actions it grew from 7.77 to 11.21 px, and for 32 actions it grew from 11.48 to 12.93 px. The three settings target different times of this single demonstration. [Animated gallery with exact target commands](../artifacts/reports/corrective-examples-14dd3386c5fd/index.html)
+
 ## Executed state sensitivity screen
 
 The dedicated one-seed Push-T screen ran seven 1,800-update state MLP fits, one axis at a time. For each of the 40/90/full nested sets it fitted a separate normalizer and learned all coefficients on that subset. The 72 fixed validation anchors span all ten validation episodes. Ten-step error for L=2 and L=8 was 19.44 and 16.32 block units respectively, with 10.57° and 8.28° angular error. Pusher error rose from 0.72 to 1.49 native units. Rollout supervision lengths of 1, 2 and 4 yielded block errors of 18.96, 19.44 and 19.47. The report includes all seven learning curves, native forecast curves and nine matched-checkpoint MP4/GIF pairs. [Screen report](../artifacts/reports/pusht-state-local-screen-v1-3d359bb44858/index.html) · [Frozen screen manifest](../artifacts/manifests/pusht-state-local-screen-v1-3d359bb44858/plan.json)
