@@ -625,6 +625,15 @@ def _pages(data, ds, directory, summary, episode_rows):
     status_map = {(r["episode_id"], r["model"], r["mode"]): r for r in status}
     intro = f"<h1>Full-episode forecast errors</h1><p>{task} · {len(data)} validation episodes · {sum(len(e['commands']) for e in data):,} measured transitions · {summary['native_dt']:.3g} s per native command.</p>"
     intro += "<p>Each free-running forecast starts at the first observation and follows the recorded commands to the final observed state. One-step forecasts use the observed history at each command. Both use the same target poses. Position errors are Euclidean distances. Block orientation uses the absolute shortest angular distance.</p>"
+    method_notes = []
+    if "ensemble" in summary["models"]:
+        method_notes.append("The ensemble point forecast uses its validation-selected member.")
+    if {"lewm", "dino"}.intersection(summary["models"]):
+        method_notes.append(
+            "Visual-model trajectories show native poses decoded from their predicted representations."
+        )
+    methods_html = '<p class="muted">' + " ".join(method_notes) + "</p>" if method_notes else ""
+    intro += methods_html
     intro += '<nav><a href="#endpoints">Final steps</a><a href="#episodes">Episode GIFs</a><a href="summary.json">Summary data</a><a href="curves.json">Horizon data</a><a href="episodes.json">Episode metrics</a></nav>'
     intro += '<h2>Error by forecast horizon</h2><figure><a href="forecast-errors.png"><img src="forecast-errors.png" alt="Mean physical error and contributor counts by native command"></a><figcaption>Each mean gives one vote to every eligible episode with a finite value for that metric. Longer horizons have fewer eligible episodes. The bottom panels show eligible episodes (dashed) and the smallest finite contributor count across metrics for each model (colored). Counts for every metric and paired differences are in the horizon data.</figcaption></figure>'
     intro += '<h2 id="endpoints">Errors at the final observed step</h2><figure><a href="paired-endpoints.png"><img src="paired-endpoints.png" alt="Endpoint error for each episode, model and prediction mode"></a><figcaption>Each segment joins two measurements on the same episode. A lone marker indicates a single finite endpoint. The table gives the means and number of finite observations per mode. The final column averages free-running minus one-step differences on paired finite episodes.</figcaption></figure>'
@@ -697,6 +706,7 @@ def _pages(data, ds, directory, summary, episode_rows):
             ]
         )
         body = f'<nav><a href="../index.html#episodes">All validation episodes</a><a href="{slug}.gif">Open GIF</a><a href="{slug}.json">Native arrays</a></nav><h1>Validation episode {eid}</h1><p>{task} · {n} commands · {summary["native_dt"] * n:.1f} seconds from the first observation to the final measured state.</p><figure><img src="{slug}.gif" alt="Recorded and free-running native trajectories for episode {eid}"><figcaption>Blue marks the recording. Orange marks the free-running model under the same commands. Each panel fits the full path at its labeled scale. Nonfinite coordinates, when present, leave gaps.</figcaption></figure><h2>Final-step errors</h2>'
+        body += methods_html
         body += _table(
             ["Model", "Metric", "Free-running", "One-step", "Paired difference"],
             [
