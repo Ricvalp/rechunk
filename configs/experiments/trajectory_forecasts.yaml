@@ -1,0 +1,8 @@
+task: pusht
+checkpoints:
+  state-new: checkpoints/rechunk-world-model-forecasts-20261126/pusht/state-s19-b97e4aab00b4/selected.pt
+  state-pilot: checkpoints/pilot-63fcf6f1f574/pusht/s17/wm-state/selected.pt
+  ensemble: checkpoints/pilot-63fcf6f1f574/pusht/s17/wm-ensemble/selected.pt
+  lewm: checkpoints/pilot-63fcf6f1f574/pusht/s17/wm-lewm/selected.pt
+  dino: checkpoints/generic_image_pretraining/generic-dinov2-feature-pusht-v1-456589df22a1/selected.pt
+references: [persistence, velocity]

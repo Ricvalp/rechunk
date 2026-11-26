@@ -11,6 +11,7 @@ On the frozen Push-T comparison, the fresh policy given corrective targets solve
 - [Dataset and simulator provenance](DATASET_CARD.md)
 - [Run inventory, engineering choices and limitations](IMPLEMENTATION_NOTES.md)
 - [World-model implementations and local accuracy screen](docs/WORLD_MODELS.md)
+- [Full-episode Push-T forecast errors, GIFs and evaluation commands](docs/WORLD_MODELS.md#full-episode-push-t-forecasts)
 - [Policy implementation, cache construction and resume semantics](docs/POLICIES.md)
 - [Teacher optimizer and horizon comparisons](docs/TEACHER_SCREEN.md)
 

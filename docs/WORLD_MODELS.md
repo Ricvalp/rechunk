@@ -31,6 +31,35 @@ Use `--mode offline` to write the W&B history and media locally. The SDK prints 
 
 The first tracked Push-T state MLP (seed 19, all 185 training episodes) stopped at update 11,000. Validation selected update 7,500 using the mean pose RMS over ten commands. The run has 23 matched train/validation loss entries and 23 forecast GIFs for validation episode 56 at command 65. [W&B run](https://wandb.ai/ricvalp/rechunk-world-model-forecasts-20261126/runs/2a3e21522b3d) · [Selected-checkpoint forecast](../artifacts/checkpoints/rechunk-world-model-forecasts-20261126/pusht/state-s19-b97e4aab00b4/forecasts/step-007500/ep056-t0065.gif)
 
+## Full-episode Push-T forecasts
+
+Each learned transition advances one 0.1 s command. All five evaluated checkpoints use a history of length two. The state models take the previous and current measured pose, the previous command and the current command. LeWM and the frozen-DINO model take two image embeddings and the same commands, advance a learned latent state, and decode it to a pose. At the first observation, the history repeats that observation and pads the missing previous command with zero in normalized coordinates.
+
+The evaluation uses every measurable transition in every original validation episode. **Open-loop** predictions start once at the first observation, consume the recorded expert commands in order, and feed each predicted pose or latent back into the model. **One-step** predictions restart from the measured history before each command. Both are scored against the same next pose. The initial observation is excluded from scoring. The final archived command has no measured successor.
+
+Run all saved checkpoints on this checkout, or evaluate one of your own fitted checkpoints with the same references:
+
+```bash
+uv run --locked --extra generic-pretraining python -m rechunk.models.trajectory_eval
+uv run --locked python -m rechunk.models.trajectory_eval --checkpoint artifacts/checkpoints/rechunk-world-model-forecasts-20261126/pusht/state-s19-b97e4aab00b4/selected.pt
+```
+
+The first command uses the checkpoint paths in `configs/experiments/trajectory_forecasts.yaml`. For a fresh checkout, train a model first and use the single-checkpoint command with the printed path. Include the generic-pretraining extra for a DINO checkpoint. The evaluator prints the local HTML index and W&B run URL. `--mode offline` keeps W&B media locally and `--predictions-only` saves just the numerical forecasts. Matching checkpoint and dataset hashes let subsequent invocations reuse the arrays.
+
+The executed comparison covered 10 episodes, 1,140 recorded transitions and episode durations of 6.6–15.4 s. The table gives Euclidean error of the block origin in the original 512 px arena. The first two columns average over time within each episode, then weight the ten episodes equally. The last column compares the final forecast and measured block position of each episode.
+
+| Checkpoint or reference | One-step mean (px) | Open-loop mean (px) | Open-loop final (px) |
+| --- | ---: | ---: | ---: |
+| State MLP, seed 19 | 0.58 | 45.99 | 52.33 |
+| State MLP, seed 17 pilot | 1.84 | 46.40 | 54.23 |
+| Bootstrap ensemble, selected member | 1.66 | 39.34 | 46.95 |
+| Scratch LeWM | 28.66 | 51.48 | 26.18 |
+| Frozen DINO + learned dynamics and pose readout | 35.96 | 78.10 | 75.89 |
+| Persistence | 1.44 | 52.92 | 98.14 |
+| Constant velocity | 0.37 | 52.92 | 98.14 |
+
+For the seed-19 MLP, mean open-loop block error grew from 0.70 px after the first command to 13.29 px at 1 s, 37.73 px at 3.2 s and 56.04 px at 6.4 s. All ten episodes contribute at each of those leads. The pusher itself stayed within 0.43 px on average across the rollout. Constant velocity estimates zero initial motion from the repeated first observation and consequently tracks persistence in this open-loop protocol. Both visual-model errors include their learned pose readout. These measurements evaluate the saved checkpoints on expert action sequences. Their training budgets differ and validation also informed checkpoint selection. [Full curves and episode gallery](../artifacts/reports/trajectory-forecasts-03b508587ef7/index.html) · [W&B evaluation](https://wandb.ai/ricvalp/rechunk-world-model-forecasts-20261126/runs/traj-a4cd0d3c83641dd42083)
+
 ## Dynamics and model selection
 
 All learned transitions operate at the native 0.1 s control interval. A model receives the last L measured observations, L−1 issued commands and the next native command. Policies use the same pose encoding. Each bootstrap member fits its own resample of whole training episodes. Its identity stays fixed through a rollout. The central ensemble option selects the single member with the lowest validation forecast error. The standalone state model can also serve as central predictor with a separately fitted ensemble for disagreement.
