@@ -90,12 +90,14 @@ def build_visual_example(
     L_f=2,
     seed=31,
     amplitude=30.0,
+    proposal=None,
+    proposal_source=None,
     optimizer_config=None,
 ):
     """Optimize B commands starting at q=t+K. Return JSON-ready native timelines.
 
     Real poses and both corrected/unchanged modeled paths cover [t, q+H].
-    The original artificial H-command plan ends at t+H. Command s produces
+    A policy proposal keeps its native length independently of target H. Command s produces
     pose s+1. The production terminal-history objective is evaluated at q+B,
     and its fixed follow-through ends at q+B+L_f. Later poses are forecasts.
     """
@@ -113,8 +115,6 @@ def build_visual_example(
         raise ValueError("Predictor and validation dataset lineage differ")
     if predictor.training or any(p.requires_grad for p in predictor.parameters()):
         raise ValueError("Select a frozen evaluation-mode predictor")
-    if not np.isfinite(amplitude) or amplitude < 0:
-        raise ValueError("Artificial offset amplitude must be finite and nonnegative")
     cfg = _configuration(ds, predictor, H, K, B, L_f, optimizer_config)
     ep = ds.episode(int(episode_id))
     L, q = predictor.L, t + K
@@ -126,7 +126,28 @@ def build_visual_example(
     truth = np.asarray(ep.obs[t : end + 1])
     if not np.isfinite(truth).all() or not np.isfinite(expert).all():
         raise ValueError("Recorded poses and issued commands must be finite")
-    artificial, construction = _artificial_chunk(ds, expert[:H], K, seed, amplitude)
+    if (proposal is None) != (proposal_source is None):
+        raise ValueError("Supply a policy proposal and its source together")
+    if proposal is None:
+        if not np.isfinite(amplitude) or amplitude < 0:
+            raise ValueError("Artificial offset amplitude must be finite and nonnegative")
+        plan, construction = _artificial_chunk(ds, expert[:H], K, seed, amplitude)
+        plan_key = "artificial_chunk"
+        source_fields = {"artificial_construction": construction, "amplitude": amplitude}
+        step_key = "artificial"
+    else:
+        plan = np.asarray(proposal)
+        if plan.ndim != 2 or plan.shape != (proposal_source["H"], 2) or len(plan) < K:
+            raise ValueError(
+                "Policy proposal must contain its full native horizon and at least K actions"
+            )
+        if not np.isfinite(plan).all() or not np.allclose(
+            plan, project(ds.task, plan), rtol=0, atol=1e-6
+        ):
+            raise ValueError("Policy proposal must contain finite projected native commands")
+        plan_key = "proposal_chunk"
+        source_fields = {"proposal_source": proposal_source}
+        step_key = "proposal"
     h = tensor(history(ep, t, L, ds.norm)[0], predictor.origin)[None]
     images = None
     if getattr(predictor, "visual", False):
@@ -136,7 +157,7 @@ def build_visual_example(
 
     with torch.no_grad():
         start = predictor.start(h, images)
-        old_plan = rollout(predictor, start, ds.norm.action(tensor(artificial, h)[None]))
+        old_plan = rollout(predictor, start, ds.norm.action(tensor(plan, h)[None]))
         post_prefix = old_plan[K - 1]
         expert_B = tensor(ep.actions[q:rejoin], h)[None]
         follow = tensor(ep.actions[rejoin:follow_end], h)[None]
@@ -152,7 +173,7 @@ def build_visual_example(
     costs, histories = {}, {}
     with torch.no_grad():
         prefix = _native(ds, predictor, old_plan[:K])
-        poses["artificial_chunk"] = np.concatenate((truth[:1], _native(ds, predictor, old_plan)))
+        poses[plan_key] = np.concatenate((truth[:1], _native(ds, predictor, old_plan)))
         after_follow = ds.norm.action(tensor(ep.actions[follow_end:end], h)[None])
         for name, setting, u in (
             ("uncorrected", "initial", expert_B),
@@ -185,10 +206,10 @@ def build_visual_example(
             "Nonfinite model prediction or corrective objective in visualization"
         )
     target = np.concatenate((best[0].detach().cpu().numpy(), ep.actions[rejoin:end]))
-    prefix_commands = artificial[:K]
+    prefix_commands = plan[:K]
     commands = {
         "expert": expert,
-        "artificial_chunk": artificial,
+        plan_key: plan,
         "prefix": prefix_commands,
         "uncorrected": np.concatenate((prefix_commands, ep.actions[q:end])),
         "optimized": np.concatenate((prefix_commands, target)),
@@ -233,14 +254,13 @@ def build_visual_example(
             "follow_end_step": follow_end,
             "command_dt": ds.meta["command_dt"],
             "seed": seed,
-            "amplitude": amplitude,
             "checkpoint_hash": predictor.checkpoint_hash,
             "config": cfg,
-            "artificial_construction": construction,
+            **source_fields,
             "observation_steps": steps,
             "command_steps": steps[:-1],
-            "artificial_observation_steps": steps[: H + 1],
-            "artificial_command_steps": steps[:H],
+            f"{step_key}_observation_steps": np.arange(t, t + len(plan) + 1),
+            f"{step_key}_command_steps": np.arange(t, t + len(plan)),
             "prefix_command_steps": np.arange(t, q),
             "correction_command_steps": np.arange(q, rejoin),
             "follow_command_steps": np.arange(rejoin, follow_end),

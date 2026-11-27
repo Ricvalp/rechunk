@@ -15,6 +15,7 @@ from rechunk.evaluation.corrective_example import replay_corrective_example
 from rechunk.models.training import lineage, load_predictor
 from rechunk.models.trajectory_checkpoint import resolve_ensemble_best
 from rechunk.models.trajectory_eval import model_metadata
+from rechunk.policies.visualization_chunk import load_visualization_chunk
 from rechunk.reporting.corrective_example import write_corrective_examples
 from rechunk.teachers.visual_example import build_visual_example
 
@@ -37,7 +38,11 @@ def main():
         help="Original demonstration step to use as step 0 in the visualization",
     )
     parser.add_argument("--h", type=int, help="Total commands in the new target (pair with --b)")
-    parser.add_argument("--k", type=int, default=8, help="Number of artificial actions to execute")
+    parser.add_argument(
+        "--k",
+        type=int,
+        help="Prefix actions to execute (default: trained policy K, or 8 for an artificial proposal)",
+    )
     parser.add_argument(
         "--b", type=int, help="Number of optimized corrective commands (pair with --h)"
     )
@@ -51,10 +56,16 @@ def main():
     )
     parser.add_argument("--seed", type=int, default=31)
     parser.add_argument(
+        "--policy-checkpoint",
+        type=Path,
+        action="append",
+        metavar="PATH",
+        help="Sample a proposal from a W0 or R checkpoint. Repeat to compare policies in one gallery.",
+    )
+    parser.add_argument(
         "--amplitude",
         type=float,
-        default=30.0,
-        help="Amplitude of the smooth perturbation of expert actions in native pixels",
+        help="Artificial proposal only: smooth perturbation amplitude in pixels (default: 30)",
     )
     parser.add_argument("--device", default="cpu")
     args = parser.parse_args()
@@ -68,8 +79,53 @@ def main():
     root = args.root.resolve()
     ds = Dataset.open(root, "pusht")
     if args.episode not in ds.split["validation"]:
-        parser.error("--episode must be an original validation episode ID")
+        parser.error(
+            f"--episode must be an original validation episode ID from {ds.split['validation']}"
+        )
     ep = ds.episode(args.episode)
+    if args.seed < 0 or not 0 <= args.t < len(ep.obs):
+        parser.error("Use a nonnegative seed and a starting step inside the episode")
+    if args.amplitude is not None and args.policy_checkpoint:
+        parser.error("--amplitude applies only to artificial proposals")
+    amplitude = 30.0 if args.amplitude is None else args.amplitude
+    if not np.isfinite(amplitude) or amplitude < 0:
+        parser.error("Use a finite, nonnegative amplitude")
+    torch.set_num_threads(min(3, torch.get_num_threads()))
+    proposals = []
+    if args.policy_checkpoint:
+        try:
+            with physical_budget(0):
+                for policy_path in args.policy_checkpoint:
+                    proposals.append(
+                        load_visualization_chunk(
+                            ds,
+                            policy_path,
+                            args.episode,
+                            args.t,
+                            seed=args.seed,
+                            device=args.device,
+                        )
+                    )
+        except (ValueError, FileNotFoundError) as exc:
+            parser.error(str(exc))
+        if len({s["checkpoint_hash"] for _, s in proposals}) != len(proposals):
+            parser.error("Each --policy-checkpoint must identify a distinct policy snapshot")
+        if args.k is None:
+            strides = {s["K"] for _, s in proposals}
+            if len(strides) != 1:
+                parser.error(
+                    "Policies have different execution intervals. Set --k for the comparison."
+                )
+            args.k = strides.pop()
+        for plan, source in proposals:
+            if args.k > len(plan):
+                parser.error(
+                    f"--k {args.k} exceeds the {len(plan)} actions in the {source['method']} proposal"
+                )
+    else:
+        proposals.append((None, None))
+        if args.k is None:
+            args.k = 8
     for b, h in cases:
         if not (0 < args.k < h and 0 < b < h):
             parser.error("Each case requires 0 < K < H and 0 < B < H")
@@ -77,10 +133,6 @@ def main():
             parser.error(
                 f"Episode {args.episode} has {len(ep.obs)} observations; need a measured pose at t+K+H"
             )
-    if args.seed < 0 or not np.isfinite(args.amplitude) or args.amplitude < 0:
-        parser.error("Use a nonnegative seed and a finite, nonnegative amplitude")
-
-    torch.set_num_threads(min(3, torch.get_num_threads()))
     path, checkpoint = (
         resolve_ensemble_best(args.ensemble_run, ds, root)
         if args.ensemble_run
@@ -100,48 +152,59 @@ def main():
         K=args.k,
         cases=cases,
         seed=args.seed,
-        amplitude=args.amplitude,
         checkpoint=checkpoint,
         device=args.device,
     )
+    if args.policy_checkpoint:
+        settings.update(protocol_version=2, proposal_sources=[source for _, source in proposals])
+    else:
+        settings["amplitude"] = amplitude
     directory = root / "reports" / ("corrective-examples-" + digest(settings)[:12])
     directory.mkdir(parents=True, exist_ok=True)
     records = []
     with (directory / "build.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        for b, h in cases:
-            print(
-                f"Episode {args.episode}, H={h}, K={args.k}, B={b}. "
-                f"Prefix starts at 0, correction at {args.k}, rejoin target at {args.k + b}.",
-                flush=True,
+        for plan, source in proposals:
+            name = (
+                f"{source['method']} (update {source['checkpoint_update']})"
+                if source
+                else "Artificial"
             )
-            with physical_budget(0):
-                record = build_visual_example(
+            for b, h in cases:
+                print(
+                    f"{name} proposal, episode {args.episode}, H={h}, K={args.k}, B={b}. "
+                    f"Prefix starts at 0, correction at {args.k}, rejoin target at {args.k + b}.",
+                    flush=True,
+                )
+                with physical_budget(0):
+                    record = build_visual_example(
+                        ds,
+                        model,
+                        args.episode,
+                        args.t,
+                        H=h,
+                        K=args.k,
+                        B=b,
+                        L_f=min(2, h - b),
+                        seed=args.seed,
+                        amplitude=amplitude,
+                        proposal=plan,
+                        proposal_source=source,
+                    )
+                commands = record["commands"]
+                record["physical_replay"] = replay_corrective_example(
                     ds,
-                    model,
                     args.episode,
                     args.t,
-                    H=h,
-                    K=args.k,
-                    B=b,
-                    L_f=min(2, h - b),
-                    seed=args.seed,
-                    amplitude=args.amplitude,
+                    commands["prefix"],
+                    commands["target"][:b],
+                    follow_steps=h - b,
                 )
-            commands = record["commands"]
-            prefix = np.asarray(commands["artificial_chunk"])[: args.k]
-            if records:
-                first = np.asarray(records[0]["commands"]["artificial_chunk"])
-                n = min(len(first), h)
-                np.testing.assert_array_equal(
-                    first[:n], np.asarray(commands["artificial_chunk"])[:n]
-                )
-            record["physical_replay"] = replay_corrective_example(
-                ds, args.episode, args.t, prefix, commands["target"][:b], follow_steps=h - b
-            )
-            record["checkpoint"] = checkpoint
-            record["id"] = f"ep{args.episode}-t{args.t}-k{args.k}-b{b}-h{h}"
-            records.append(record)
+                record["checkpoint"] = checkpoint
+                record["id"] = f"ep{args.episode}-t{args.t}-k{args.k}-b{b}-h{h}"
+                if source:
+                    record["id"] += f"-{source['method']}-{source['checkpoint_hash'][:12]}"
+                records.append(record)
         write_json(directory / "settings.json", settings)
         gallery = write_corrective_examples(records, directory)
     print(gallery["html"], flush=True)

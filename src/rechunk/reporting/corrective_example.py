@@ -5,6 +5,7 @@ from __future__ import annotations
 from html import escape
 from io import BytesIO
 from pathlib import Path
+from urllib.parse import quote
 
 import matplotlib
 import numpy as np
@@ -18,15 +19,15 @@ from rechunk.artifacts import read, write_json
 from rechunk.evaluation.common import physical_errors
 from .trajectory_forecasts import _block_vertices, _document, _font, _table
 
-NAMES = {
+STREAM_LABELS = {
     "expert": "Recorded expert",
-    "artificial_chunk": "Original artificial chunk",
+    "proposal": "Original artificial chunk",
     "uncorrected": "Unchanged continuation",
     "optimized": "Optimized correction",
 }
 COLORS = {
     "expert": "#266b99",
-    "artificial_chunk": "#b16b11",
+    "proposal": "#b16b11",
     "uncorrected": "#8765a3",
     "optimized": "#08786d",
 }
@@ -42,7 +43,11 @@ def _number(x):
 
 def _identity(r):
     cfg = r["config"]
-    return f"episode-{int(r['episode_id'])}-t{int(r['t'])}-h{int(cfg['H'])}-k{int(cfg['K'])}-b{int(cfg['B'])}"
+    base = f"episode-{int(r['episode_id'])}-t{int(r['t'])}-h{int(cfg['H'])}-k{int(cfg['K'])}-b{int(cfg['B'])}"
+    if "proposal_chunk" in r["commands"]:
+        policy = r["proposal_source"]
+        return f"{base}-{policy['method']}-{quote(str(policy['checkpoint_hash'])[:12], safe='')}"
+    return base
 
 
 def _checkpoint(r):
@@ -52,7 +57,7 @@ def _checkpoint(r):
 
 def _checkpoint_label(r):
     meta = r.get("checkpoint") or {}
-    parts = ["Checkpoint"]
+    parts = ["World model"]
     family = meta.get("family")
     if family:
         parts.append(str(family))
@@ -94,21 +99,44 @@ def _prepare(r):
     task = r["task"]
     dim = 5 if task == "pusht" else 4
     poses, commands = {}, {}
-    for name in NAMES:
-        n = H if name == "artificial_chunk" else K + H
-        poses[name] = np.asarray(r["poses"][name], dtype=np.float64)
-        commands[name] = np.asarray(r["commands"][name], dtype=np.float64)
+    policy = r.get("proposal_source") if "proposal_chunk" in r["commands"] else None
+    if "proposal_chunk" in r["commands"]:
+        if not policy or policy.get("method") not in ("W0", "R"):
+            raise ValueError("a policy proposal must identify its W0 or R source")
+        original = "proposal_chunk"
+        plan_length = int(policy["H"])
+        original_steps = np.arange(t, t + plan_length + 1)
+        if not np.array_equal(
+            r["proposal_observation_steps"], original_steps
+        ) or not np.array_equal(r["proposal_command_steps"], original_steps[:-1]):
+            raise ValueError("the native policy proposal must have its own contiguous clock")
+    else:
+        original, plan_length = "artificial_chunk", H
+    if plan_length < K:
+        raise ValueError("the proposal is shorter than its issued prefix")
+    names = STREAM_LABELS.copy()
+    if policy:
+        names["proposal"] = f"{policy['method']} policy chunk"
+    for name in names:
+        key = original if name == "proposal" else name
+        n = plan_length if name == "proposal" else K + H
+        poses[name] = np.asarray(r["poses"][key], dtype=np.float64)
+        commands[name] = np.asarray(r["commands"][key], dtype=np.float64)
         if poses[name].shape != (n + 1, dim) or commands[name].shape != (n, 2):
             raise ValueError(f"incorrect pose or command length for {name}")
         if not (np.isfinite(poses[name]).all() and np.isfinite(commands[name]).all()):
             raise ValueError(f"case has a nonfinite native coordinate in {name}")
+    # The synchronized GIF ends at the final replacement observation. The source
+    # record preserves every policy action and pose, including any longer tail.
+    poses["proposal"] = poses["proposal"][: len(steps)]
+    commands["proposal"] = commands["proposal"][: len(steps) - 1]
     target = np.asarray(r["commands"]["target"], dtype=np.float64)
     if not np.array_equal(target, commands["optimized"][K:]):
         raise ValueError("saved target differs from optimized continuation")
     if not (
         np.array_equal(commands["uncorrected"][K:], commands["expert"][K:])
         and np.array_equal(target[B:], commands["expert"][K + B :])
-        and np.array_equal(commands["optimized"][:K], commands["artificial_chunk"][:K])
+        and np.array_equal(commands["optimized"][:K], commands["proposal"][:K])
         and np.array_equal(commands["uncorrected"][:K], commands["optimized"][:K])
     ):
         raise ValueError("saved streams disagree on the issued prefix or recorded suffix")
@@ -119,6 +147,9 @@ def _prepare(r):
     # Everything rendered below uses the prefix-relative clock. The source record
     # keeps original episode indices for raw indexing and target export.
     return dict(
+        names=names,
+        source=policy["method"] if policy else "Artificial",
+        plan_length=plan_length,
         H=H,
         K=K,
         B=B,
@@ -200,7 +231,7 @@ def _phase(c, s):
     if s == 0:
         return "Initial observed pose"
     if s < c["K"]:
-        return "Artificial prefix in progress"
+        return f"{c['source']} prefix in progress"
     if s == c["K"]:
         return "Correction anchor · last prefix command has landed"
     if s < c["rejoin"]:
@@ -219,7 +250,7 @@ def _timeline(d, c, s):
     for x1, x2, label, color in zip(
         (0, c["K"], c["rejoin"]),
         (c["K"], c["rejoin"], c["end"]),
-        ("Issued artificial prefix", "B optimized commands", "Recorded expert suffix"),
+        (f"{c['source']} prefix", "B optimized commands", "Recorded expert suffix"),
         PHASE_COLORS,
     ):
         if x1 != x2:
@@ -254,7 +285,7 @@ def _timeline(d, c, s):
 
 def _geometry(c, convert):
     streams = []
-    for i, name in enumerate(NAMES):
+    for i, name in enumerate(c["names"]):
 
         def geometry(p):
             return (
@@ -277,16 +308,16 @@ def _geometry(c, convert):
 def _stream_note(name, c, j):
     if name == "expert":
         return "Recorded observation and archived command"
-    if name == "artificial_chunk":
-        if j > c["H"]:
-            return f"Proposed path ends at step {c['H']}"
+    if name == "proposal":
+        if j > c["plan_length"]:
+            return f"Proposed path ends at step {c['plan_length']}"
         return (
             "Proposed suffix · never issued"
             if j > c["K"]
             else "Model forecast · first K commands issued"
         )
     if j <= c["K"]:
-        return "Model forecast · shared artificial prefix"
+        return "Model forecast · same issued prefix"
     if name == "uncorrected":
         return "Model forecast · original expert commands"
     return (
@@ -300,7 +331,7 @@ def _draw_card(d, c, i, name, j, g):
     left = PAD + i * (CW + 6)
     color = COLORS[name]
     d.rounded_rectangle((left, 141, left + CW, 531), radius=7, fill=PAPER, outline=RULE)
-    d.text((left + 10, 148), NAMES[name], fill=color, font=_font(18))
+    d.text((left + 10, 148), c["names"][name], fill=color, font=_font(18))
     d.text((left + 10, 171), _stream_note(name, c, j), fill=MUTED, font=_font(12))
     gx = left + CW / 2
     d.rectangle((gx - PLOT / 2, 306 - PLOT / 2, gx + PLOT / 2, 306 + PLOT / 2), outline="#e2e9e9")
@@ -334,10 +365,16 @@ def _draw_card(d, c, i, name, j, g):
             d.line((x - 4, y - 4, x + 4, y + 4), fill=color, width=2)
             d.line((x - 4, y + 4, x + 4, y - 4), fill=color, width=2)
     if not active:
-        d.text((left + 10, 434), "Original proposal horizon complete", fill=MUTED, font=_font(14))
+        _pose(d, m[0], m[1], k, _light(color, 0.35))
+        d.text(
+            (left + 10, 434),
+            f"Final forecast at step {c['plan_length']}",
+            fill=MUTED,
+            font=_font(14),
+        )
         d.text(
             (left + 10, 457),
-            f"No proposed command after {c['H'] - 1}.",
+            f"No proposed command after {c['plan_length'] - 1}.",
             fill=MUTED,
             font=_font(13),
         )
@@ -359,8 +396,8 @@ def _draw_card(d, c, i, name, j, g):
     d.text((left + 10, 476), p2, fill=TEXT, font=_font(13))
     if name == "expert":
         status = "Recorded reference for every comparison"
-    elif name == "artificial_chunk":
-        status = f"Original plan horizon through {c['H']}"
+    elif name == "proposal":
+        status = f"Original plan horizon through {c['plan_length']}"
     elif replay is None:
         status = "Model prediction"
     elif j < len(replay[0]):
@@ -374,6 +411,8 @@ def _frames(r, c):
     convert, span = _coords(c)
     geometry = _geometry(c, convert)
     spec = f"H {c['H']}   K {c['K']}   B {c['B']}"
+    if "proposal_chunk" in r["commands"]:
+        spec += f"     {c['source']} update {r['proposal_source']['checkpoint_update']:,}"
     task = "Push-T" if c["task"] == "pusht" else c["task"].replace("_", " ")
     unit = "px" if c["task"] == "pusht" else "m"
     for s in c["steps"]:
@@ -401,7 +440,7 @@ def _frames(r, c):
         )
         d.text((W - PAD, 53), _phase(c, s), font=_font(15), fill=TEXT, anchor="rt")
         _timeline(d, c, s)
-        for i, name in enumerate(NAMES):
+        for i, name in enumerate(c["names"]):
             _draw_card(d, c, i, name, s, geometry[i])
         reference = (
             f"Dashed blue T = recorded rejoin target at {c['rejoin']}."
@@ -447,11 +486,11 @@ def _command_plot(c):
     fig, axes = plt.subplots(1, 3, figsize=(12.96, 3.08), layout="constrained")
     specs = {
         "expert": dict(ls="-", lw=2.2),
-        "artificial_chunk": dict(ls=(0, (3, 2)), lw=2),
+        "proposal": dict(ls=(0, (3, 2)), lw=2),
         "uncorrected": dict(ls=(0, (5, 3)), lw=1.8),
         "optimized": dict(ls="-", lw=1.55),
     }
-    markers = {"expert": "o", "artificial_chunk": "x", "uncorrected": "s", "optimized": "."}
+    markers = {"expert": "o", "proposal": "x", "uncorrected": "s", "optimized": "."}
     bounds = [0, c["K"], c["rejoin"], c["end"]]
     for i, ax in enumerate(axes[:2]):
         for name, u in c["commands"].items():
@@ -464,7 +503,7 @@ def _command_plot(c):
                 np.r_[u[:, i], u[-1, i]],
                 where="post",
                 color=COLORS[name],
-                label=NAMES[name],
+                label=c["names"][name],
                 **specs[name],
             )
             ax.scatter(
@@ -510,7 +549,7 @@ def _command_plot(c):
         for tick in bounds[1:3]:
             ax.axvline(tick, color=MUTED, lw=0.85, ls=":")
         ax.set_xlim(bounds[0], bounds[-1])
-        ax.set_xticks(sorted(set([*bounds, c["H"]])))
+        ax.set_xticks(sorted({*bounds, min(c["plan_length"], c["end"])}))
         ax.set_xlabel(
             "Command step from prefix start"
             if ax in axes[:2]
@@ -524,10 +563,10 @@ def _command_plot(c):
             [],
             color=COLORS[n],
             lw=2,
-            ls="--" if n == "artificial_chunk" else "-",
-            label=NAMES[n],
+            ls="--" if n == "proposal" else "-",
+            label=c["names"][n],
         )
-        for n in NAMES
+        for n in c["names"]
     ]
     if c["replay"]:
         handles.append(Line2D([], [], ls="--", color=PHYS, label="Dashed errors = simulator"))
@@ -549,7 +588,7 @@ def _metrics_table(c):
             if c["task"] == "pusht"
             else ("position", "velocity", "clearance_error")
         )
-        rows.append([role, NAMES[name]] + [_number(values.get(k)) for k in metric_keys])
+        rows.append([role, c["names"][name]] + [_number(values.get(k)) for k in metric_keys])
     if c["task"] == "pusht":
         headers = ["Evidence", "Continuation", "Pusher (px)", "Block (px)", "Wrapped angle (°)"]
     else:
@@ -596,7 +635,7 @@ def _save_media(r, c, directory):
     poster.paste(chart, (0, rejoin_im.height + 60))
     d.text(
         (PAD, height - 28),
-        f"The original artificial plan ends at step {c['H']}; the replacement uses the archived expert suffix through step {c['end'] - 1}.",
+        f"The original plan ends at step {c['plan_length']}. The replacement uses recorded expert commands through step {c['end'] - 1}.",
         font=_font(14),
         fill=MUTED,
     )
@@ -627,7 +666,7 @@ def _solver_plot(r, c, path):
     colors = list(palette) + [COLORS["optimized"]]
     fig, axes = plt.subplots(2, 2, figsize=(11.5, 6.8), layout="constrained")
     fig.suptitle(
-        f"Optimization at relative step {q} · fixed correction anchor",
+        f"{c['names']['proposal']} · optimization at relative step {q}",
         fontsize=17,
         fontweight="bold",
     )
@@ -720,21 +759,45 @@ def _case_html(r, c, directory, target_rows, solver_plot):
     heads, rows = _metrics_table(c)
     checkpoint_details = escape(_checkpoint_label(r))
     modelhash = escape(_checkpoint(r))
-    method = (r.get("artificial_construction") or {}).get("method")
-    perturbation_html = ""
-    if method:
-        perturbation_html = (
-            f"<p>The artificial chunk uses {escape(str(method))}. Its requested amplitude "
+    synthetic_method = (r.get("artificial_construction") or {}).get("method")
+    source_html = ""
+    if "proposal_chunk" in r["commands"]:
+        policy = r["proposal_source"]
+        native_k = int(policy["K"])
+        source_html = (
+            f"<p>The {c['source']} policy predicts {c['plan_length']} actions from the "
+            f"recorded history and normally replans every {native_k} actions. "
+            f"This example issues the first {k} actions of that one prediction. "
+        )
+        if c["source"] == "R":
+            source_html += (
+                f"The revision input is the unused suffix of R’s previous plan at "
+                f"demonstration step {int(r['t']) - native_k}, generated at the recorded history. "
+                if int(r["t"]) > 0
+                else "The revision input is empty at the first decision. "
+            )
+        else:
+            source_html += "W0 generates its plan from noise with an empty cache. "
+        source_html += (
+            f"Policy checkpoint at update {int(policy['checkpoint_update']):,}, "
+            f"SHA-256 <code>{escape(str(policy['checkpoint_hash']))}</code>.</p>"
+        )
+    elif synthetic_method:
+        source_html = (
+            f"<p>The artificial chunk uses {escape(str(synthetic_method))}. Its requested amplitude "
             f"is {_number(r.get('amplitude'))} {'px' if c['task'] == 'pusht' else 'm/s²'} "
             f"with seed {escape(str(r.get('seed', 'unknown')))}.</p>"
         )
-    header = f"H={h}, K={k}, B={b} · episode {r['episode_id']}"
+    header = f"{c['names']['proposal']} · H={h}, K={k}, B={b} · episode {r['episode_id']}"
+    plan_caption = f"The original proposal ends at relative step {c['plan_length']}."
+    if c["plan_length"] > end:
+        plan_caption += f" The synchronized panels show it through step {end}. The full plan is in the numerical record."
     spare = c["H"] - c["B"]
     body = f"""<nav><a href="../index.html">All settings</a><a href="construction.png">Open figure</a><a href="comparison.gif">Open animation</a><a href="target.json">Download target</a><a href="record.json">Full numerical record</a></nav>
-    <h1>{escape(header)}</h1><p>{escape(c["task"])} validation · {checkpoint_details}</p><p class="muted">Full checkpoint hash <code>{modelhash}</code> · Prefix starts at original demonstration step {int(r["t"])}.</p>{perturbation_html}
-    <p>Relative step 0 is the recorded state at the start of the artificial prefix. The first {k} commands of the artificial proposal take the model to the correction anchor at {q}. From that same predicted state, the unchanged comparator resumes the archived expert commands. The optimizer edits the first {b} commands of the replacement to target the recorded history at step {join}, then appends {spare} expert commands unchanged. The final observation is at {end}.</p>
-    <figure><a href="construction.png"><img src="construction.png" alt="Native poses at the rejoin target, command streams and errors throughout the demonstration"></a><figcaption>All pose panels use the same native map scale. Each command acts on the next displayed observation. The original proposal is shown only up to its own horizon at {h}. The spatial target is the recorded expert pose at {join}.</figcaption></figure>
-    <h2>Synchronized motion</h2><figure><a href="comparison.gif"><img src="comparison.gif" alt="Synchronized native-clock comparison of expert, artificial chunk and two continuations"></a><figcaption>One frame per recorded observation, from relative step 0 through {end}, at {c["dt"]:.3g} seconds per frame.</figcaption></figure>
+    <h1>{escape(header)}</h1><p>{escape(c["task"])} validation · {checkpoint_details}</p><p class="muted">World-model checkpoint SHA-256 <code>{modelhash}</code> · Prefix starts at original demonstration step {int(r["t"])}.</p>{source_html}
+    <p>Relative step 0 is the recorded state at the start of the proposal. The first {k} commands take the model to the correction anchor at {q}. From that same predicted state, the unchanged comparator resumes the archived expert commands. The optimizer edits the first {b} commands of the replacement to target the recorded history at step {join}, then appends {spare} expert commands unchanged. The final observation is at {end}.</p>
+    <figure><a href="construction.png"><img src="construction.png" alt="Native poses at the rejoin target, command streams and errors throughout the demonstration"></a><figcaption>All pose panels use the same native map scale. Each command acts on the next displayed observation. {plan_caption} The spatial target is the recorded expert pose at {join}.</figcaption></figure>
+    <h2>Synchronized motion</h2><figure><a href="comparison.gif"><img src="comparison.gif" alt="Synchronized native-clock comparison of the expert, original proposal and two continuations"></a><figcaption>One frame per recorded observation, from relative step 0 through {end}, at {c["dt"]:.3g} seconds per frame.</figcaption></figure>
     <h2>Residual error at the rejoin target</h2><p>Distances below compare each state at {join} with the recorded expert state at the same native time. Angular differences use the shortest rotation.</p>{_table(heads, rows)}"""
     if solver_plot:
         body += f'<h2>Optimizer iterations at a fixed anchor</h2><figure><a href="{solver_plot.name}"><img src="{solver_plot.name}" alt="Best objective, candidate command edits and predicted trajectories at fixed correction anchor {q}"></a><figcaption>The solver restarts every candidate at the same model history at {q}. The square marks that initial predicted position. Each cross marks a candidate position at {join}. The star marks the recorded target position.</figcaption></figure>'
@@ -807,6 +870,8 @@ def write_corrective_examples(records, directory):
                 "episode_id": r["episode_id"],
                 "task": r["task"],
                 "checkpoint_hash": _checkpoint(r),
+                "proposal_source": r.get("proposal_source") or {"method": "artificial"},
+                "relative_proposal_end_observation_step": c["plan_length"],
                 "episode_prefix_start": int(r["t"]),
                 "start": int(r["q"]),
                 "rejoin_target_step": int(r["rejoin_step"]),
@@ -816,7 +881,7 @@ def write_corrective_examples(records, directory):
                 "command_dt_seconds": c["dt"],
                 "action_units": "px" if c["task"] == "pusht" else "m/s^2",
                 "step_convention": {
-                    "relative": "Zero-based native command steps from the start of the artificial prefix.",
+                    "relative": "Zero-based native command steps from the start of the issued prefix.",
                     "demonstration": "Zero-based native command steps from the start of the recorded episode.",
                     "command_step": "Legacy alias for demonstration_command_step.",
                     "episode_prefix_start": "Demonstration step of relative step 0.",
@@ -846,7 +911,7 @@ def write_corrective_examples(records, directory):
         key = "block_position" if c["task"] == "pusht" else "position"
         unit = "px" if c["task"] == "pusht" else "m"
         dist = {(role, name): v.get(key) for role, name, v in _errors(c)}
-        head = f"H={c['H']} · K={c['K']} · B={c['B']}"
+        head = f"{c['names']['proposal']} · H={c['H']} · K={c['K']} · B={c['B']}"
         solver_link = f'<a href="{slug}/optimizer.png">Solver iterations</a>' if solver_plot else ""
         physical = ""
         if c["replay"]:
@@ -858,7 +923,7 @@ def write_corrective_examples(records, directory):
     if not cases:
         raise ValueError("at least one corrective example is required")
     title = "How the teacher builds a corrective target"
-    intro = """<h1>How the teacher builds a corrective target</h1><p>Each comparison starts with an expert demonstration and an artificially perturbed action chunk. Step 0 marks the start of the artificial prefix. Only the first K proposed commands are issued. All displayed trajectory times count native steps from that start. At the next anchor the teacher constructs a new H-command target, optimizing B commands before copying the remaining expert commands. The panels compare the model forecast under that correction with the original plan and the unchanged expert continuation.</p><p>The rejoin target is a recorded state and history at a specified time. The residual errors show how closely the two continuations reach it. Simulator branches, where available, are independent physical checks under the same commands. These examples illustrate optimization on validation data.</p>"""
+    intro = """<h1>How the teacher builds a corrective target</h1><p>Step 0 is the recorded state where the original chunk is proposed. The first K commands of that chunk take the world model to the correction anchor. Here the teacher constructs a new H-command target, optimizing B commands before copying the remaining expert commands. The panels compare the model forecast under that correction with the original plan and the unchanged expert continuation.</p><p>The rejoin target is a recorded state and history at a specified time. The residual errors show how closely the two continuations reach it. Simulator branches, where available, are independent physical checks under the same commands. These examples illustrate optimization on validation data.</p>"""
     page = directory / "index.html"
     page.write_text(_document(title, intro + "".join(sections)))
     return dict(html=page, cases=cases)

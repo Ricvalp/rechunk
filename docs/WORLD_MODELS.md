@@ -96,7 +96,28 @@ Both solvers record forward transition counts. Adam additionally reports transit
 
 ## Visualizing a corrective target
 
-Run the standalone diagnostic on a Push-T checkpoint. This command uses seed 20's completed bootstrap member 0 at its best validation update:
+### Compare trained W0 and R proposals
+
+This command creates one gallery with a corrective target for each policy, using the same validation episode, starting observation, world model, sampling seed and optimizer settings.
+
+```bash
+run_dir=artifacts/checkpoints/pusht-revision-100ep-every10k
+uv run --locked python scripts/visualize_corrective_targets.py \
+  --ensemble-run artifacts/checkpoints/rechunk-world-model-forecasts-20261126/pusht/ensemble-s20-536ffb6d849f \
+  --policy-checkpoint "$run_dir/R/best.pt" \
+  --policy-checkpoint "$run_dir/W0/best.pt" \
+  --episode 204 --t 32 --h 32 --k 8 --b 16
+```
+
+Use one `--policy-checkpoint` to visualize only that policy. The script pins each `best.pt` to the best available closed-loop snapshot when it starts. Each case records the exact checkpoint path, hash, optimizer update, sampled plan, and input cache. The script prints the gallery path when it finishes.
+
+At demonstration step 32 (figure step 0), each policy proposes its own 16 native actions. W0 samples with an empty cache. R samples on the recorded histories at steps 0, 4, …, 32, carrying its 12 unused actions from each plan into the next decision. Choose a `--t` on R's trained decision interval. The recorded observations and prior expert actions supply the history for both policies.
+
+Here `--k 8` executes the first eight actions of each proposal. Omit `--k` to use the checkpoints' trained interval (four actions here). The original policy line ends at relative step 16. With the command above, the teacher starts a new `--h 32` target at step 8, optimizes `--b 16` actions to rejoin the expert at step 24, and copies 16 expert actions through step 40. The two policies have independent correction anchors because their issued prefixes differ.
+
+### Artificial proposals
+
+Run the standalone diagnostic on a Push-T world-model checkpoint. This command uses seed 20's completed bootstrap member 0 at its best validation update.
 
 ```bash
 uv run --locked python scripts/visualize_corrective_targets.py \

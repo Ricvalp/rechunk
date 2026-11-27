@@ -12,7 +12,7 @@ On the frozen Push-T comparison, the fresh policy given corrective targets solve
 - [Run inventory, engineering choices and limitations](IMPLEMENTATION_NOTES.md)
 - [World-model implementations and local accuracy screen](docs/WORLD_MODELS.md)
 - [Full-episode Push-T forecast errors, GIFs and evaluation commands](docs/WORLD_MODELS.md#full-episode-push-t-forecasts)
-- [Visualize corrective action targets from an artificial Push-T chunk](docs/WORLD_MODELS.md#visualizing-a-corrective-target)
+- [Visualize corrective action targets from W0, R, or an artificial Push-T chunk](docs/WORLD_MODELS.md#visualizing-a-corrective-target)
 - [Policy implementation, cache construction and resume semantics](docs/POLICIES.md)
 - [Train W0 and the revision policy with asynchronous simulation and W&B](docs/POLICIES.md#train-w0-and-r-on-push-t)
 - [Teacher optimizer and horizon comparisons](docs/TEACHER_SCREEN.md)
