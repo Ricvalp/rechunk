@@ -82,10 +82,10 @@ def resolved(cfg):
 
 
 def revision():
+    def git(*args):
+        return subprocess.check_output(["git", *args], stderr=subprocess.DEVNULL, text=True).strip()
+
     try:
-        git = lambda *a: subprocess.check_output(
-            ["git", *a], stderr=subprocess.DEVNULL, text=True
-        ).strip()
         return {
             "git_revision": git("rev-parse", "HEAD"),
             "git_dirty": bool(git("status", "--porcelain")),
@@ -96,14 +96,61 @@ def revision():
 
 def torch_save(path, obj):
     tmp = path.with_name(path.name + f".{os.getpid()}.tmp")
-    torch.save(obj, tmp)
-    os.replace(tmp, path)
+    try:
+        with tmp.open("wb") as f:
+            torch.save(obj, f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
-def train_policy(ds, cfg, out, *, warm_start=None, labels=None, resume=False, stop_after=None):
-    """Fit a single stage. Returns its checkpoint Path. stop_after simulates an interrupted job."""
+def _observe(callback, device, ema, **event):
+    """Evaluation and logging can consume randomness without perturbing the student."""
+    py_rng, np_rng = random.getstate(), np.random.get_state()
+    training_flags = [(module, module.training) for module in ema.modules()]
+    try:
+        with torch.random.fork_rng(devices=[device] if device.type == "cuda" else []):
+            with torch.inference_mode():
+                callback(ema=ema, **event)
+    finally:
+        random.setstate(py_rng)
+        np.random.set_state(np_rng)
+        for module, training in training_flags:
+            module.training = training
+
+
+def read_warm_start(checkpoint, ds, cfg):
+    """Load a verified W0 snapshot compatible with the resolved student's configuration."""
+    reject_evaluation_path(checkpoint)
+    warm, manifest = read_completed(checkpoint, ds)
+    if warm["cfg"]["method"] != "W0" or any(
+        warm["cfg"][key] != cfg[key] for key in ("seed", "H", "K", "L", "width")
+    ):
+        raise ValueError("incompatible shared W0 checkpoint")
+    return warm, manifest
+
+
+def train_policy(
+    ds, cfg, out, *, warm_start=None, labels=None, resume=False, stop_after=None, observer=None
+):
+    """Fit a policy stage, returning its full recovery checkpoint.
+
+    An optional observer provides positive log_every/eval_every/checkpoint_every intervals.
+    on_start(start, ema, curve) reconciles previously saved work, including a completed
+    resume. on_update(step, loss, ema, completed) gets keyword arguments at the first
+    update, at the union of those intervals, at completion and on interruption. Evaluation
+    and checkpoint callbacks see the matching durable state at last.pt. Log-only callbacks
+    receive the live EMA.
+    stop_after simulates an interruption after the specified optimizer update.
+    """
     require_original(ds)
     cfg = resolved(cfg)
+    if observer is not None:
+        intervals = (observer.log_every, observer.eval_every, observer.checkpoint_every)
+        if any(type(n) is not int or n < 1 for n in intervals):
+            raise ValueError("observer intervals must be positive integers")
     method, seed = cfg["method"], cfg["seed"]
     revised = method in ("R", "R+C", "R+E")
     augmented = method in ("F+C", "R+C", "R+E")
@@ -128,12 +175,7 @@ def train_policy(ds, cfg, out, *, warm_start=None, labels=None, resume=False, st
     parent_hash = None
     inherited_targets = 0
     if warm_start is not None:
-        reject_evaluation_path(warm_start)
-        warm, warm_meta = read_completed(warm_start, ds)
-        if warm["cfg"]["method"] != "W0" or any(
-            warm["cfg"][x] != cfg[x] for x in ("seed", "H", "K", "L", "width")
-        ):
-            raise ValueError("incompatible shared W0 checkpoint")
+        warm, warm_meta = read_warm_start(warm_start, ds, cfg)
         net.load_state_dict(warm["ema"])
         parent_hash = warm_meta["checkpoint_hash"]
         inherited_targets = warm_meta["stage_targets"]
@@ -232,6 +274,9 @@ def train_policy(ds, cfg, out, *, warm_start=None, labels=None, resume=False, st
             "stage_targets": step * cfg["batch_size"],
         }
         torch_save(ckpt, state)
+        publish_manifest(step, status, elapsed)
+
+    def publish_manifest(step, status, elapsed):
         seen_labels = np.flatnonzero(label_counts)
         episodes = (
             set(synthetic["rows"][i]["episode_id"] for i in seen_labels) if augmented else set()
@@ -241,8 +286,8 @@ def train_policy(ds, cfg, out, *, warm_start=None, labels=None, resume=False, st
             "checkpoint_hash": file_digest(ckpt),
             "status": status,
             "completed_updates": step,
-            "stage_targets": state["stage_targets"],
-            "original_targets": state["stage_targets"] - int(label_counts.sum()),
+            "stage_targets": step * cfg["batch_size"],
+            "original_targets": step * cfg["batch_size"] - int(label_counts.sum()),
             "synthetic_targets": int(label_counts.sum()),
             "unique_synthetic_examples_seen": len(seen_labels),
             "unique_synthetic_episodes_seen": len(episodes),
@@ -256,7 +301,9 @@ def train_policy(ds, cfg, out, *, warm_start=None, labels=None, resume=False, st
                 synthetic["rows"][i]["example_id"]: int(label_counts[i]) for i in seen_labels
             },
         }
-        write_json(out / "manifest.json", info)
+        write_json(manifest_path, info)
+
+    manifest_path = out / "manifest.json"
 
     pending = []
 
@@ -265,9 +312,36 @@ def train_policy(ds, cfg, out, *, warm_start=None, labels=None, resume=False, st
 
     previous = {}
     if threading.current_thread() is threading.main_thread():
-        for sig in (signal.SIGTERM, signal.SIGUSR1):
+        signals = (signal.SIGTERM, signal.SIGUSR1)
+        if observer is not None:
+            signals += (signal.SIGINT,)
+        for sig in signals:
             previous[sig] = signal.signal(sig, stop)
     try:
+        if resume and (observer is not None or start == cfg["steps"]):
+            # The checkpoint rename can complete just before process termination. Keep
+            # those exact bytes when reconciling the adjacent manifest on restart.
+            status = "completed" if start == cfg["steps"] else "running"
+            try:
+                manifest = json.loads(manifest_path.read_text())
+            except (FileNotFoundError, json.JSONDecodeError):
+                manifest = {}
+            if (manifest.get("checkpoint_hash"), manifest.get("status")) != (
+                file_digest(ckpt),
+                status,
+            ):
+                publish_manifest(start, status, wall_before)
+        if observer is not None:
+            if not resume:
+                save(0, "running")
+            last = out / "last.pt"
+            if not last.is_symlink():
+                last.symlink_to(ckpt.name)
+            elif last.resolve() != ckpt.resolve():
+                raise ValueError("last.pt does not point to the stage recovery checkpoint")
+            _observe(observer.on_start, device, ema, start=start, curve=copy.deepcopy(curve))
+            if pending and start < cfg["steps"]:
+                raise SystemExit(75)
         for step in range(start, cfg["steps"]):
             if revised and (bank is None or step % cfg["bank_refresh"] == 0):
                 producer = FrozenPolicy(ema, ds, cfg, device)
@@ -318,29 +392,38 @@ def train_policy(ds, cfg, out, *, warm_start=None, labels=None, resume=False, st
                 bytes.fromhex(trace) + orig.astype("<i8").tobytes() + syn.astype("<i8").tobytes()
             ).hexdigest()
             completed = step + 1
-            if (
-                completed <= 10
-                or completed % max(1, cfg["steps"] // 100) == 0
-                or completed == cfg["steps"]
-            ):
+            final = completed == cfg["steps"]
+            observer_save = observer is not None and (
+                completed % observer.eval_every == 0 or completed % observer.checkpoint_every == 0
+            )
+            stopping = final or bool(pending) or stop_after == completed
+            checkpoint_due = (
+                stopping or observer_save or completed % cfg["checkpoint_interval"] == 0
+            )
+            notify = observer is not None and (
+                completed == 1 or stopping or observer_save or completed % observer.log_every == 0
+            )
+            if completed <= 10 or completed % max(1, cfg["steps"] // 100) == 0 or final or notify:
                 curve.append(
                     {"step": completed, "targets": total, "loss": float(loss.detach().cpu())}
                 )
-            if completed == cfg["steps"]:
-                save(completed, "completed")
-            elif completed % cfg["checkpoint_interval"] == 0 or pending or stop_after == completed:
-                save(completed, "running")
-            if pending and completed < cfg["steps"]:
+            if checkpoint_due:
+                save(completed, "completed" if final else "running")
+            if notify:
+                _observe(
+                    observer.on_update,
+                    device,
+                    ema,
+                    step=completed,
+                    loss=curve[-1]["loss"],
+                    completed=final,
+                )
+            if pending and not final:
+                if not checkpoint_due:
+                    save(completed, "running")
                 raise SystemExit(75)
             if stop_after == completed:
                 break
-        if start == cfg["steps"]:
-            # Rebuild a possibly interrupted manifest write from the durable checkpoint.
-            manifest_path = out / "manifest.json"
-            if not manifest_path.exists() or json.loads(manifest_path.read_text()).get(
-                "checkpoint_hash"
-            ) != file_digest(ckpt):
-                save(start, "completed")
     finally:
         for sig, handler in previous.items():
             signal.signal(sig, handler)

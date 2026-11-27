@@ -29,7 +29,9 @@ def model_digest(net):
 
 
 def read_completed(checkpoint, ds):
-    checkpoint = Path(checkpoint)
+    # A best or periodic alias points to an immutable snapshot. Resolve it once
+    # so weights and the sibling receipt come from the same selected update.
+    checkpoint = Path(checkpoint).resolve()
     manifest = json.loads(checkpoint.with_name("manifest.json").read_text())
     verify_ids(manifest, ds)
     if manifest.get("status") != "completed" or manifest.get("checkpoint_hash") != file_digest(

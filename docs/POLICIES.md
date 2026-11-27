@@ -2,6 +2,30 @@
 
 All policies consume the same causal history. Physical observations are encoded through the active training-split normalizer. History inputs concatenate observation slots, previous-command slots, then the per-slot validity masks. At L=2 on Push-T this gives 14 measured features and three mask bits. Each target consists of exactly H future native commands beginning at the decision clock. The first and last registered anchors are 0 and the last multiple of K that still admits H commands within the same episode. All four internal methods use uniform sampling with replacement over this same population. Longer episodes therefore supply proportionately more decisions.
 
+## Train W0 and R on Push-T
+
+Run these from the repository root with the prepared Push-T dataset and a W&B login. On a fresh checkout, prepare the data once with `uv run --locked python -m rechunk.data prepare --task pusht`.
+
+```bash
+uv run --locked python -m rechunk.policies.fit W0 --run-dir artifacts/checkpoints/pusht-revision-100k
+uv run --locked python -m rechunk.policies.fit R  --run-dir artifacts/checkpoints/pusht-revision-100k
+```
+
+Run W0 first. It starts from random weights and trains on expert action chunks from all 185 training demonstrations. R initializes from the exponential moving average (EMA) of the final W0 weights and starts a fresh optimizer. Its inputs include the unused suffix of its own previous plan, generated at demonstration histories. Its targets are still expert actions. Both stages train for 100,000 optimizer updates each, with H=16, K=4, batch size 64 and seed 17.
+
+Every 5,000 updates, a separate CPU process loads a fixed EMA snapshot and runs 16 nominal episodes in the Push-T simulator. Both stages use the same reset seeds, 81000 through 81015. Each episode ends on success or after 300 native commands. Training continues while the worker processes its queue. The command waits for any pending evaluations after the final optimizer update.
+
+W&B uses project `rechunk-pusht-policy-training` with one run per stage. It logs `train/flow_loss` at the first update, every 100 updates, and at completion. Find success rate, mean final and peak overlap, and a rollout GIF from the first fixed reset under `closed_loop/`. Each simulation result is plotted at the update that produced its weights. Use `--project NAME` to select a different project or `--mode offline` to record locally.
+
+Each stage writes its outputs under `W0/` or `R/`.
+
+- `best.pt` points to the checkpoint with the highest success rate so far. Ties favor higher mean final block–goal overlap, then the earlier update. `best.json` records the score and update.
+- `last.pt` points to the latest saved training state and lands on update 100,000 at completion. Repeating the same command restores the stage, including R's generated cache bank, and completes outstanding evaluations. Choose a new `--run-dir` to start another experiment.
+- `periodic/step-010000.pt`, `step-020000.pt` and subsequent checkpoints are saved every 10,000 updates.
+- `closed_loop/results/` holds per-checkpoint and per-reset scores. `closed_loop/episodes/` contains the individual rollout records and GIFs.
+
+To initialize R from the simulation-selected W0 weights, add `--warm-start artifacts/checkpoints/pusht-revision-100k/W0/best.pt` to the R command on its first launch. To change the schedule, use `--steps`, `--eval-every` and `--checkpoint-every`. The final update is always evaluated. `--eval-episodes` controls the number of fixed resets and `--eval-threads` controls the worker's CPU thread limit (default 2).
+
 ## Shared backbone and objectives
 
 All methods share an original conditional temporal 1-D U-Net. The three channel widths are w, 2w and 4w. Average pooling downsamples the action sequence, interpolation restores its exact length, and skip connections join resolutions. Each block conditions on the full causal history and the sinusoidal embedding of computational time. All methods receive the same five action channels (current two-dimensional iterate, two cache channels and one validity channel), at every temporal position. F, W0, F+C and DP set the three cache-related channels to zero. Parameter counts match exactly within a given width.
