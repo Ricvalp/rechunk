@@ -101,3 +101,88 @@ def test_rebuild_is_portable_and_interruption_preserves_published_report(tmp_pat
     (edition / "figures/world-models.png").unlink()
     with pytest.raises(ValueError, match="nonportable gallery link"):
         report.validate_report(copy)
+
+
+def test_between_seed_uncertainty_and_paired_differences():
+    # Each trained policy is an inferential unit even if it supplies many repeated
+    # matched physical trials. Seed 89's unavailable augmentation stays planned.
+    conditions = [
+        dict(
+            seed=s,
+            family="fm",
+            model_kind=kind,
+            condition=c,
+            status="unavailable_no_labels" if s == 89 and c == "continuation" else "completed",
+        )
+        for s in (17, 43, 89)
+        for kind, c in (("none", "demo"), ("neural", "continuation"))
+    ]
+
+    def estimates(repeats):
+        rows = []
+        for s in (17, 43, 89):
+            for i in range(repeats if s == 17 else 1):
+                for kind, c in (("none", "demo"), ("neural", "continuation")):
+                    if s == 89 and c == "continuation":
+                        continue
+                    rows.append(
+                        dict(
+                            seed=s,
+                            case_id=f"shared-{i}",
+                            mode="matched",
+                            bias=0.5,
+                            exposure="full",
+                            scheduled_phase=4,
+                            group_id=i % 2,
+                            family="fm",
+                            condition=c,
+                            model_kind=kind,
+                            success=c == "continuation" and s == 43,
+                            physical_available=True,
+                        )
+                    )
+        per_seed, _ = report._rollout_tables(rows)
+        return report._seed_uncertainty(per_seed, conditions, [17, 43, 89])
+
+    for n in (1, 100):
+        estimates_ = estimates(n)
+        for metric in ("success_rate", "paired_success_delta", "paired_full_exposure_delta"):
+            result = next(
+                r
+                for r in estimates_
+                if r["condition"] == "continuation"
+                and r["mode"] == "matched"
+                and r["metric"] == metric
+            )
+            assert result["n_planned"] == 3 and result["n_trained"] == result["n_observed"] == 2
+            assert result["observed_seeds"] == [17, 43] and result["mean"] == 0.5
+            assert result["se"] == pytest.approx(0.5)
+            assert result["ci95_low"] == pytest.approx(0.5 - 12.7062047364321 * 0.5)
+        empty = next(r for r in estimates_ if r["mode"] == "nominal")
+        assert empty["n_observed"] == 0 and empty["mean"] is empty["se"] is None
+    original, _ = report._rollout_tables(
+        [
+            dict(
+                seed=17,
+                case_id="s",
+                mode="matched",
+                bias=0,
+                exposure="nominal",
+                family="fm",
+                model_kind="none",
+                condition="demo",
+                success=True,
+                physical_available=True,
+            )
+        ]
+    )
+    one = next(
+        r
+        for r in report._seed_uncertainty(original, [], [17])
+        if r["mode"] == "matched" and r["metric"] == "success_rate"
+    )
+    assert (
+        one["n_observed"] == 1
+        and one["mean"] == 1
+        and one["se"] is one["ci95_low"] is one["ci95_high"] is None
+    )

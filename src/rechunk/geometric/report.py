@@ -42,6 +42,7 @@ def _mean(values):
 def _rollout_tables(rows):
     by = defaultdict(list)
     pairs = defaultdict(list)
+    full_exposure_pairs = defaultdict(list)
     stratified = defaultdict(list)
     demos = {(r["seed"], r["family"], r["case_id"]): r for r in rows if r["condition"] == "demo"}
     for r in rows:
@@ -62,14 +63,14 @@ def _rollout_tables(rows):
         stratified[(*key, r.get("scheduled_phase"), r["bias"], r.get("exposure"))].append(r)
         demo = demos.get((r["seed"], r["family"], r["case_id"]))
         if demo and r["success"] is not None and demo["success"] is not None:
-            pairs[key].append(
-                int(r["success"])
-                - int(
-                    demo.get("nominal_success", demo["success"])
-                    if mode == "nominal"
-                    else demo["success"]
-                )
+            delta = int(r["success"]) - int(
+                demo.get("nominal_success", demo["success"])
+                if mode == "nominal"
+                else demo["success"]
             )
+            pairs[key].append(delta)
+            if r.get("exposure") == demo.get("exposure") == "full":
+                full_exposure_pairs[key].append(delta)
 
     def stats(rr):
         return dict(
@@ -100,6 +101,8 @@ def _rollout_tables(rows):
             **stats(v),
             "paired_vs_demo_count": len(pairs[k]),
             "paired_success_delta": _mean(pairs[k]),
+            "paired_full_exposure_count": len(full_exposure_pairs[k]),
+            "paired_full_exposure_delta": _mean(full_exposure_pairs[k]),
         }
         for k, v in by.items()
     ]
@@ -108,6 +111,61 @@ def _rollout_tables(rows):
         for k, v in stratified.items()
     ]
     return summaries, strata
+
+
+def _seed_uncertainty(performance, conditions, planned_seeds):
+    """Equal-weight seed means; paired differences are formed on shared case IDs within seed."""
+    from scipy.stats import t as student_t
+
+    keys = ("family", "model_kind", "condition")
+    cells = sorted({tuple(row[k] for k in keys) for row in [*performance, *conditions]})
+    completed = defaultdict(set)
+    for row in conditions:
+        if row.get("status") == "completed":
+            completed[tuple(row[k] for k in keys)].add(row["seed"])
+    per_seed = {}
+    for row in performance:
+        cell = tuple(row[k] for k in keys)
+        k = (cell, row["mode"], row["seed"])
+        if k in per_seed or row["seed"] not in planned_seeds:
+            raise ValueError("ambiguous or unplanned training seed for an evaluation estimate")
+        per_seed[k] = row
+        completed[cell].add(row["seed"])
+    output = []
+    for cell in cells:
+        for mode in ("nominal", "matched", "closed_loop"):
+            metrics = ["success_rate", "mean_task_score"]
+            if cell[-1] != "demo":
+                metrics.append("paired_success_delta")
+            if mode != "nominal":
+                metrics += ["full_exposure_success_rate", "mean_recovery_steps_observed"]
+                if cell[-1] != "demo":
+                    metrics.append("paired_full_exposure_delta")
+            for metric in metrics:
+                vals = {s: per_seed.get((cell, mode, s), {}).get(metric) for s in planned_seeds}
+                vals = {s: float(v) for s, v in vals.items() if fig.finite(v)}
+                n = len(vals)
+                estimate = mean(vals.values()) if n else None
+                se = float(np.std(list(vals.values()), ddof=1) / np.sqrt(n)) if n >= 2 else None
+                half = float(student_t.ppf(0.975, n - 1)) * se if se is not None else None
+                output.append(
+                    {
+                        **dict(zip(keys, cell, strict=True)),
+                        "mode": mode,
+                        "metric": metric,
+                        "n_planned": len(planned_seeds),
+                        "n_trained": len(completed[cell]),
+                        "n_observed": n,
+                        "planned_seeds": list(planned_seeds),
+                        "observed_seeds": list(vals),
+                        "seed_estimates": vals,
+                        "mean": estimate,
+                        "se": se,
+                        "ci95_low": estimate - half if half is not None else None,
+                        "ci95_high": estimate + half if half is not None else None,
+                    }
+                )
+    return output
 
 
 def _collect(run, out, plan, selected_b):
@@ -516,6 +574,8 @@ def _collect(run, out, plan, selected_b):
     _csv(numbers / "coverage-quality-cohorts.csv", quality)
     _csv(numbers / "teacher-compute.csv", work)
     performances, strata = _rollout_tables(rollouts)
+    uncertainty = _seed_uncertainty(performances, conditions, config["seeds"])
+    _csv(numbers / "across-training-seed-estimates.csv", uncertainty)
     _csv(numbers / "success-by-training-seed.csv", performances)
     _csv(numbers / "disturbance-phase-effects.csv", strata)
     return dict(
@@ -530,6 +590,7 @@ def _collect(run, out, plan, selected_b):
         media=media,
         phase=traces.get("preselected"),
         performances=performances,
+        uncertainty=uncertainty,
         strata=strata,
         quality=quality,
         work=work,
@@ -784,6 +845,36 @@ def _document(out, base, plan, selection, values, figures):
             ],
         )
     )
+    primary = [
+        r
+        for r in values["uncertainty"]
+        if r["metric"]
+        in (
+            ("full_exposure_success_rate", "paired_full_exposure_delta")
+            if r["mode"] == "closed_loop"
+            else ("success_rate", "paired_success_delta")
+        )
+    ]
+    d.append(
+        "<h3>Across independent training seeds</h3><p>Each seed has equal weight after summarizing its repeated trials. Student–demo differences pair case IDs within each shared seed. SE is the sample standard deviation of seed estimates divided by the square root of the measured seed count. Two-sided 95% Student t intervals use n−1 degrees of freedom. An em dash marks insufficient observations; SE and interval require at least two measured seeds. Intervals retain their calculated limits. The CSV includes all-case and fully exposed analyses.</p>"
+        + _table(
+            primary,
+            [
+                ("family", "Family"),
+                ("model_kind", "Teacher model"),
+                ("condition", "Condition"),
+                ("mode", "Setting"),
+                ("metric", "Measure"),
+                ("n_planned", "Planned"),
+                ("n_trained", "Trained"),
+                ("n_observed", "Measured"),
+                ("mean", "Seed mean"),
+                ("se", "SE"),
+                ("ci95_low", "95% lower"),
+                ("ci95_high", "95% upper"),
+            ],
+        )
+    )
     d.append(
         _table(
             values["performances"],
@@ -872,7 +963,7 @@ def build_report(run_dir):
             fig.solver_figure(charts, values["examples"]),
             fig.geodesic_figure(charts, values["examples"]),
             fig.physical_figure(charts, values["physical"]),
-            fig.performance_figure(charts, values["rollouts"]),
+            fig.performance_figure(charts, values["uncertainty"], config["seeds"]),
             fig.path_figure(charts, values["examples"]),
             fig.quality_figure(charts, values["quality"]),
             fig.strata_figure(charts, values["strata"], values["performances"]),

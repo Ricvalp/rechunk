@@ -174,3 +174,16 @@ def test_paired_row_receipt_signs_new_body(tmp_path):
     assert derived["checksum"] != parent["checksum"]
     path = write_json(tmp_path / "paired.json", derived)
     assert checked(path) == derived
+
+
+def test_missing_original_data_never_materializes_an_experiment(tmp_path):
+    cfg = Path("configs/geometric/pendulum_smoke.yaml")
+    run = tmp_path / "run"
+    with pytest.raises(FileNotFoundError):
+        plan(cfg, tmp_path, run, "cpu")
+    assert not run.exists()
+    prepare("pendulum_recovery", tmp_path)
+    (tmp_path / "data/pendulum_recovery/actions.npy").unlink()
+    with pytest.raises(FileNotFoundError):
+        plan(cfg, tmp_path, run, "cpu")
+    assert not run.exists()

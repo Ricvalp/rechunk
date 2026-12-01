@@ -11,6 +11,7 @@ export RECHUNK_GEOMETRIC_ROOT="${RECHUNK_GEOMETRIC_ROOT:-$PWD/artifacts/geometri
 export RECHUNK_TRAIN_DEVICE="${RECHUNK_TRAIN_DEVICE:-cuda}"
 export SDL_VIDEODRIVER="${SDL_VIDEODRIVER:-dummy}"
 export MPLBACKEND=Agg
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
 
 geo_runs="$RECHUNK_GEOMETRIC_ROOT/runs"
 geo_configs="$PWD/configs/geometric"
@@ -47,6 +48,13 @@ The independent 132-case native pendulum regression can also be run directly. It
 uv run --locked python -m rechunk.geometric.oracle_regression \
   --out "$RECHUNK_GEOMETRIC_ROOT/verification/pendulum_oracle_132.json"
 uv run --locked pytest -q tests/test_geometric_solvers.py tests/test_geometric_data_models.py
+```
+
+The independent physical and media audit can also regenerate the exact published editions from a clean directory of JSON results. It writes its checks and decoded preview images under `verification/inspection/`.
+
+```bash
+uv run --locked python scripts/verify_geometric_native_media.py \
+  --root "$RECHUNK_GEOMETRIC_ROOT" --check-numeric-rebuild
 ```
 
 ## User-launched development pilots
@@ -171,7 +179,7 @@ du -sh "$geo_run" "$RECHUNK_GEOMETRIC_ROOT/data"
 df -h "$RECHUNK_GEOMETRIC_ROOT"
 ```
 
-The resolved plan is at `<run>/plan.json`. Each `seeds/<seed>/<stage>/` contains an `index.json` and a completed stage's `receipt.json` with elapsed time and file hashes. Screen, label and held-out teacher records preserve rejected attempts as well as accepted labels. Inspect `seeds/<seed>/students/index.json` for the actual fitted and unavailable student counts. Adaptive steps, dense geodesic checks, actual source availability and the number of eligible student fits determine runtime and disk use. Use measured stage times, attempt counts and directory sizes from the completed pilot on the intended host to budget larger runs. The paper commands have no measured completion-time or storage guarantee.
+The resolved plan is at `<run>/plan.json`. The `model_fits` count includes each scheduled model artifact, including analytic oracle initialization. Its manifest records zero training updates. Each `seeds/<seed>/<stage>/` contains an `index.json` and a completed stage's `receipt.json` with elapsed time and file hashes. Screen, label and held-out teacher records preserve rejected attempts as well as accepted labels. Inspect `seeds/<seed>/students/index.json` for the actual fitted and unavailable student counts. Adaptive steps, dense geodesic checks, actual source availability and the number of eligible student fits determine runtime and disk use. Use measured stage times, attempt counts and directory sizes from the completed pilot on the intended host to budget larger runs. The paper commands have no measured completion-time or storage guarantee.
 
 ## View or copy the report
 

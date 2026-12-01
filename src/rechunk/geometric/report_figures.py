@@ -473,57 +473,87 @@ def physical_figure(out, physical):
     return save(fig, out, "physical-rejoining")
 
 
-def performance_figure(out, rollouts):
-    fig, axes = plt.subplots(1, 3, figsize=(12.5, 4.7), layout="constrained")
+def performance_figure(out, uncertainty, seeds):
+    fig, axes = plt.subplots(2, 3, figsize=(13, 8), layout="constrained", sharex="col")
     fig.suptitle(
-        "Policy performance · one point per training seed and condition",
+        "Trained policies · individual seeds and equal-weight mean ±1 SE",
         x=0.02,
         ha="left",
         weight="bold",
     )
-    for axis, title in zip(
-        axes, ("Nominal", "Matched history", "Closed-loop disturbed"), strict=True
-    ):
+    modes = (
+        ("nominal", "Nominal"),
+        ("matched", "Matched history"),
+        ("closed_loop", "Closed-loop disturbed · full exposure"),
+    )
+    marks = ("o", "s", "^", "D", "v", "P", "X")
+    for col, (mode, title) in enumerate(modes):
+        metric = "full_exposure_success_rate" if mode == "closed_loop" else "success_rate"
+        delta = "paired_full_exposure_delta" if mode == "closed_loop" else "paired_success_delta"
         rows = [
             r
-            for r in rollouts
-            if r.get("physical_available", True)
-            and r.get("success") is not None
-            and (
-                r["mode"] == "matched"
-                if title == "Matched history"
-                else r["mode"] == "closed_loop"
-                and (r.get("bias", 0) == 0) == (title == "Nominal")
-                and (title != "Nominal" or r.get("nominal_primary", True))
-                and (title != "Closed-loop disturbed" or r.get("exposure") == "full")
-            )
+            for r in uncertainty
+            if r["mode"] == mode and r["metric"] in (metric, delta) and r["n_observed"]
         ]
-        groups = defaultdict(list)
-        for r in rows:
-            groups[
-                (
-                    str(r["family"]) + " / " + short(r["condition"]) + " / " + str(r["model_kind"]),
-                    r["seed"],
+        names = sorted({(r["family"], r["model_kind"], r["condition"]) for r in rows})
+        for row_idx, key in enumerate((metric, delta)):
+            ax = axes[row_idx, col]
+            relevant = [r for r in rows if r["metric"] == key]
+            for i, seed in enumerate(seeds):
+                x = []
+                y = []
+                for r in relevant:
+                    if seed in r["seed_estimates"]:
+                        x.append(
+                            names.index((r["family"], r["model_kind"], r["condition"]))
+                            + (0.05 * (i - (len(seeds) - 1) / 2))
+                        )
+                        y.append(r["seed_estimates"][seed])
+                if x:
+                    ax.scatter(
+                        x,
+                        y,
+                        s=25,
+                        marker=marks[i % len(marks)],
+                        color=plt.get_cmap("tab10")(i % 10),
+                        label=f"Seed {seed}",
+                        zorder=3,
+                    )
+            for r in relevant:
+                idx = names.index((r["family"], r["model_kind"], r["condition"]))
+                if r["se"] is not None:
+                    ax.errorbar(
+                        idx,
+                        r["mean"],
+                        yerr=r["se"],
+                        fmt="_",
+                        color="#182c38",
+                        capsize=4,
+                        lw=1.6,
+                        zorder=4,
+                    )
+            if relevant and row_idx == 0:
+                ax.legend(fontsize=7, ncol=min(3, len(seeds)))
+            if not relevant:
+                empty(
+                    ax,
+                    "No measured " + ("success estimate" if row_idx == 0 else "student–demo pair"),
                 )
-            ].append(
-                float(
-                    r.get("nominal_success", r["success"]) if title == "Nominal" else r["success"]
-                )
-            )
-        names = sorted({k[0] for k in groups})
-        for i, n in enumerate(names):
-            vals = [np.mean(v) for (key, _), v in groups.items() if key == n]
-            x = np.linspace(-0.08, 0.08, len(vals)) if len(vals) > 1 else [0]
-            axis.scatter(i + np.asarray(x), vals, color=color(n), s=22)
-        if not groups:
-            empty(axis, "No available measured rollout for this setting")
-        axis.set_xticks(range(len(names)), names, rotation=70, ha="right", fontsize=6)
-        axis.set(
-            title=title + (" · full exposure" if title == "Closed-loop disturbed" else ""),
-            ylabel="Success fraction",
-            ylim=(-0.04, 1.04),
+            if row_idx == 0:
+                ax.set_title(title)
+            else:
+                ax.axhline(0, color="#70808b", ls=":", lw=1)
+            ax.set_ylabel("Success fraction" if row_idx == 0 else "Paired success Δ vs demo")
+            lower, upper = ax.get_ylim()
+            ax.set_ylim(min(-0.04 if row_idx == 0 else -1.04, lower), max(1.04, upper))
+            ax.grid(axis="y", alpha=0.2)
+        axes[1, col].set_xticks(
+            range(len(names)),
+            [f"{a} / {short(c)} / {b}" for a, b, c in names],
+            rotation=60,
+            ha="right",
+            fontsize=7,
         )
-        axis.grid(axis="y", alpha=0.22)
     return save(fig, out, "student-performance")
 
 

@@ -180,7 +180,7 @@ def case_movie(task, traces, dest, caption):
                 )
                 if status:
                     note = (
-                        "Accepted for training"
+                        "Passed teacher gates"
                         if status == "accepted"
                         else "Rejected: " + status.split(",")[0].replace("_", " ")
                     )
