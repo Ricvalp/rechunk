@@ -4,7 +4,7 @@ from pathlib import Path
 
 import yaml
 from rechunk.artifacts import digest, file_hash, read, runtime, write_json
-from .data import Data
+from .data import Data, SPECS
 
 BASE = "48215330cdbc68464cfaa6c7c7ced384f4d7e24b"
 STAGES = ("fit", "screen", "labels", "students", "evaluate", "report")
@@ -16,6 +16,8 @@ FROZEN = (
     "L_f",
     "M",
     "solver",
+    "history_metric",
+    "action_metrics",
     "edit_radius",
     "ccil_sigma",
     "ccil_history_radius",
@@ -66,7 +68,9 @@ def code_identity():
 
 
 def signed(payload):
-    return {**payload, "checksum": digest(payload)}
+    # Derived artifacts can carry their parent's signature. Sign only the new body.
+    body = {k: v for k, v in payload.items() if k != "checksum"}
+    return {**body, "checksum": digest(body)}
 
 
 def checked(path):
@@ -86,6 +90,36 @@ def once(path, payload):
     return path
 
 
+def configured_metrics(config, spec, B):
+    """Return SPD matrices on full normalized history and time-major flattened actions."""
+    from .solvers import _metric, as64
+
+    def resolve(value, dimension, name):
+        if isinstance(value, str) and value == "identity":
+            value = None
+        elif not isinstance(value, (list, tuple)):
+            raise ValueError(f"{name} must be 'identity' or a square SPD matrix")
+        try:
+            matrix = _metric(value, dimension, as64([]))
+        except (ValueError, TypeError, RuntimeError) as exc:
+            raise ValueError(
+                f"Invalid {name}: expected a finite, symmetric positive-definite {dimension}x{dimension} matrix"
+            ) from exc
+        if not matrix.equal(matrix.T):
+            raise ValueError(f"{name} must be symmetric")
+        return matrix
+
+    table = config.get("action_metrics", {})
+    if not isinstance(table, dict):
+        raise ValueError("action_metrics must map correction horizons B to metrics")
+    return (
+        resolve(config.get("history_metric", "identity"), spec.history_dim, "history_metric"),
+        resolve(
+            table.get(str(B), table.get(B, "identity")), B * spec.action_dim, f"action_metrics[{B}]"
+        ),
+    )
+
+
 def config_at(path):
     raw = yaml.safe_load(path.read_text())
     base = raw.pop("inherits", None)
@@ -93,6 +127,17 @@ def config_at(path):
     from .solvers import DEFAULTS
 
     cfg["solver"] = {**DEFAULTS, **cfg.get("solver", {})}
+    cfg.setdefault("history_metric", "identity")
+    table = cfg.setdefault("action_metrics", {})
+    if (
+        not isinstance(table, dict)
+        or any(
+            not str(k).isdecimal() or str(int(k)) != str(k) or not 1 <= int(k) <= cfg["H"]
+            for k in table
+        )
+        or len({str(k) for k in table}) != len(table)
+    ):
+        raise ValueError("action_metrics keys must be distinct integer horizons in [1,H]")
     # Round-trip tuple defaults to canonical JSON types.
     from rechunk.artifacts import serial
 
@@ -122,6 +167,9 @@ def config_at(path):
         raise ValueError("Geometric benchmarks require the declared native clock and data seed")
     if not (0 < cfg["synthetic_fraction"] < 1 and all(1 <= b <= cfg["H"] for b in cfg["B_panel"])):
         raise ValueError("Invalid mixture or correction horizon")
+    # Validate all overrides, including those outside the current B screening panel.
+    for B in set(cfg["B_panel"]) | {int(k) for k in table}:
+        configured_metrics(cfg, SPECS[cfg["task"]], B)
     return cfg
 
 

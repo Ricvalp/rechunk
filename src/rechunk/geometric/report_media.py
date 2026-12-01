@@ -2,6 +2,7 @@
 
 import math
 from pathlib import Path
+import textwrap
 
 import imageio_ffmpeg
 import numpy as np
@@ -91,7 +92,18 @@ def case_movie(task, traces, dest, caption):
         for b, _, _, _ in columns.values()
     )
     target = traces[0][1].get("target_step")
-    size = (max(660, ncols * 330), 66 + nrows * 270 + 38)
+    width = max(660, ncols * 330)
+    missing = [
+        f"{name} ({(tr.get('solver_status') or tr.get('teacher_reason') or 'unavailable').split(',')[0].replace('_', ' ')})"
+        for name, tr in traces
+        if not (tr.get("branches") or {}).get("teacher")
+    ]
+    notes = (
+        textwrap.wrap("No executed correction for " + ", ".join(missing), width=max(70, width // 7))
+        if missing
+        else []
+    )
+    size = (width, 66 + nrows * 308 + 38 + 18 * len(notes))
     dest = Path(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
     writer = imageio_ffmpeg.write_frames(
@@ -100,7 +112,7 @@ def case_movie(task, traces, dest, caption):
         fps=10,
         codec="libx264",
         macro_block_size=1,
-        output_params=["-threads", "1", "-pix_fmt", "yuv420p"],
+        output_params=["-threads", "1"],
     )
     gif = []
     durations = []
@@ -134,6 +146,9 @@ def case_movie(task, traces, dest, caption):
                         draw_pose(ImageDraw.Draw(view), task, expert[min(i, len(expert) - 1)], REF)
                 else:
                     view = _pendulum(title, poses, pred, expert, i)
+                tile = Image.new("RGB", (330, 308), PAPER)
+                tile.paste(view.crop((0, 0, 330, 243)), (0, 0))
+                view = tile
                 dv = ImageDraw.Draw(view)
                 if i and command is not None:
                     text = "Issued " + np.array2string(
@@ -143,7 +158,7 @@ def case_movie(task, traces, dest, caption):
                         text += "   intended " + np.array2string(
                             np.asarray(intended[i - 1]), precision=2, suppress_small=True
                         )
-                    dv.text((7, 222), text, font=font(12), fill=INK)
+                    dv.text((7, 245), text, font=font(12), fill=INK)
                 state = (
                     "terminal hold"
                     if tick > steps[-1]
@@ -152,21 +167,33 @@ def case_movie(task, traces, dest, caption):
                     else "physical rollout"
                 )
                 dv.text(
-                    (7, 245),
+                    (7, 265),
                     state
-                    + (" · replan" if title.startswith("student:") and tick in replans else "")
-                    + (" · " + status[:32] if status else "")
+                    + (
+                        " · student replan"
+                        if title.startswith("student:") and tick in replans
+                        else ""
+                    )
                     + (" · B endpoint" if tick == target else ""),
                     font=font(13),
                     fill=INK,
                 )
-                canvas.paste(view, (idx % ncols * 330, 62 + idx // ncols * 270))
+                if status:
+                    note = (
+                        "Accepted for training"
+                        if status == "accepted"
+                        else "Rejected: " + status.split(",")[0].replace("_", " ")
+                    )
+                    dv.text((7, 284), note, font=font(12), fill=INK)
+                canvas.paste(view, (idx % ncols * 330, 62 + idx // ncols * 308))
             d.text(
-                (10, size[1] - 29),
+                (10, 66 + nrows * 308 + 5),
                 "Blue: physical execution    Orange: model forecast    Green: recorded reference",
                 font=font(13),
                 fill=INK,
             )
+            for j, note in enumerate(notes):
+                d.text((10, 66 + nrows * 308 + 26 + j * 18), note, font=font(12), fill=INK)
             writer.send(np.asarray(canvas).tobytes())
             if tick in gif_ticks:
                 small = canvas.copy()

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import re
 import signal
 import threading
 import time
@@ -92,14 +93,14 @@ def _source(data, c):
     )
 
 
-def _labels(data, family, c, rows):
+def _labels(data, c, rows):
     if rows is None:
         return None
     if not len(rows):
         raise NoAcceptedLabels()
     ids = set()
     histories, targets = [], []
-    kinds = set()
+    source = None
     for r in rows:
         if (
             r["source_split"] != "train"
@@ -107,14 +108,39 @@ def _labels(data, family, c, rows):
             or r["episode_id"] not in data.split["train"]
             or r.get("evaluation_only", False)
             or r.get("accepted", True) is not True
-            or r.get("proposer_family", family) != family
+            or r.get("source_kind") != "model_generated_training_target"
             or any(k in r for k in ("simulator_outcome", "audit_result", "physical_errors"))
         ):
             raise ValueError("incompatible augmentation provenance")
-        kind = r["model_kind"]
-        if not isinstance(kind, str) or not kind or r["id"] in ids:
-            raise ValueError("missing model identity or duplicate accepted example")
-        kinds.add(kind)
+        parent = {
+            k: r.get(k)
+            for k in (
+                "model_kind",
+                "model_hash",
+                "augmentation",
+                "proposer_family",
+                "proposer_hash",
+            )
+        }
+        if (
+            parent["proposer_family"] not in ("fm", "dp")
+            or any(
+                not isinstance(parent[k], str) or not parent[k].strip()
+                for k in ("model_kind", "augmentation")
+            )
+            or any(
+                not isinstance(parent[k], str) or not re.fullmatch(r"[a-f0-9]{64}", parent[k])
+                for k in ("model_hash", "proposer_hash")
+            )
+        ):
+            raise ValueError("invalid augmentation teacher, model or proposer parent")
+        if source is not None and parent != source:
+            raise ValueError(
+                "a synthetic dataset cannot mix augmentation teachers or generation parents"
+            )
+        source = parent
+        if not isinstance(r.get("id"), str) or not r["id"] or r["id"] in ids:
+            raise ValueError("missing or duplicate accepted example ID")
         ids.add(r["id"])
         h = np.asarray(r["history"], np.float64)
         u = np.asarray(r["target"], np.float64)
@@ -128,9 +154,7 @@ def _labels(data, family, c, rows):
             raise ValueError("invalid augmented history or illegal action target")
         histories.append(np.r_[h, np.ones(3)] if c["use_mask"] else h)
         targets.append(data.norm.action(u))
-    if len(kinds) != 1:
-        raise ValueError("a student condition cannot mix model privileges")
-    return np.asarray(histories, np.float32), np.asarray(targets, np.float32)
+    return np.asarray(histories, np.float32), np.asarray(targets, np.float32), source
 
 
 def _net(c, seed, device):
@@ -187,6 +211,7 @@ class Policy:
 
 
 def load_policy(data, path, device="cpu"):
+    data.check_lineage()
     p = Path(path)
     if p.is_dir():
         p = p / "policy.pt"
@@ -198,7 +223,11 @@ def load_policy(data, path, device="cpu"):
     ):
         raise ValueError("incomplete or incompatible geometric policy")
     state = torch.load(p, map_location="cpu", weights_only=True)
-    if state["signature"] != meta["signature"] or state["data_ids"] != data.ids:
+    if (
+        state["signature"] != meta["signature"]
+        or state["data_ids"] != data.ids
+        or state.get("label_source") != meta.get("label_source")
+    ):
         raise ValueError("policy checkpoint lineage mismatch")
     c = state["settings"]
     net = _net(c, 0, device)
@@ -208,10 +237,12 @@ def load_policy(data, path, device="cpu"):
 
 def fit_policy(data, family, config, seed, out, device, *, labels=None, stop_after=None):
     """Fit from the same family/seed initialization and resume at completed optimizer updates."""
+    data.check_lineage()
     c = _settings(data, family, config)
     if labels is not None:
         labels = sorted(labels, key=lambda r: r["id"])
-    synth = _labels(data, family, c, labels)
+    synth = _labels(data, c, labels)
+    label_source = synth[2] if synth is not None else None
     code = digest(
         [
             file_hash(Path(__file__)),
@@ -292,7 +323,8 @@ def fit_policy(data, family, config, seed, out, device, *, labels=None, stop_aft
             unique_source_episodes_seen=len({labels[i]["episode_id"] for i in selected}),
             label_draw_counts={labels[i]["id"]: int(counts[i]) for i in selected},
             label_set_hash=digest(labels),
-            model_kind=None if labels is None else labels[0]["model_kind"],
+            model_kind=None if label_source is None else label_source["model_kind"],
+            label_source=label_source,
             order_digest=order,
             initialization_hash=initial,
             original_anchors=len(ids),
@@ -384,6 +416,15 @@ def fit_policy(data, family, config, seed, out, device, *, labels=None, stop_aft
     finally:
         for sig, original in handlers.items():
             signal.signal(sig, original)
-    torch_save(path, dict(signature=signature, data_ids=data.ids, settings=c, ema=ema.state_dict()))
+    torch_save(
+        path,
+        dict(
+            signature=signature,
+            data_ids=data.ids,
+            settings=c,
+            label_source=label_source,
+            ema=ema.state_dict(),
+        ),
+    )
     write_json(manifest, {**summary("completed"), "sha256": file_hash(path)})
     return path

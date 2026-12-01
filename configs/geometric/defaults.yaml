@@ -28,6 +28,11 @@ min_improvement: 0.05
 ccil_sigma: 0.05
 ccil_sigma_panel: [0.02, 0.05, 0.10]
 ccil_history_radius: 0.5
+# Q acts on the full normalized encoded history. Override with a dense SPD matrix.
+history_metric: identity
+# Map B to a dense SPD matrix on the time-major flattened normalized action block.
+# Unlisted horizons use identity, e.g. a scalar-action B=4 override is a 4x4 matrix.
+action_metrics: {}
 pusht_radius_panel: [10, 25, 50]
 teacher_device: cpu
 eval_device: cpu

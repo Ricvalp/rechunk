@@ -10,7 +10,15 @@ from rechunk.artifacts import digest, read, write_json
 from rechunk.geometric.banks import Case, Support, calibrate, ccil_draw, make_bank, unchanged
 from rechunk.geometric.data import prepare
 from rechunk.geometric.models import HistoryMap
-from rechunk.geometric.protocol import config_at, footprint, freeze, plan, signed, stagepath
+from rechunk.geometric.protocol import (
+    checked,
+    config_at,
+    footprint,
+    freeze,
+    plan,
+    signed,
+    stagepath,
+)
 
 
 class FixedPolicy:
@@ -158,3 +166,11 @@ def test_hash_bound_horizon_selection_keeps_denominators(tmp_path):
         write_json(directory / "index.json", payload)
         with pytest.raises(ValueError, match="evidence"):
             freeze(run)
+
+
+def test_paired_row_receipt_signs_new_body(tmp_path):
+    parent = signed(dict(id="example", method="continuation"))
+    derived = signed({**parent, "method": "unchanged_at_continuation"})
+    assert derived["checksum"] != parent["checksum"]
+    path = write_json(tmp_path / "paired.json", derived)
+    assert checked(path) == derived

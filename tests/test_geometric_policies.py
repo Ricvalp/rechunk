@@ -72,6 +72,11 @@ def test_mixed_policy_fit_and_resume(tmp_path, family):
         history=data.history(eid, 4),
         target=ep.actions[4:20],
         model_kind="fixture",
+        proposer_family="fm",
+        augmentation="continuation",
+        source_kind="model_generated_training_target",
+        model_hash="a" * 64,
+        proposer_hash="b" * 64,
         source_split="train",
         data_ids=data.ids,
     )
@@ -87,6 +92,23 @@ def test_mixed_policy_fit_and_resume(tmp_path, family):
             "cpu",
             labels=[{**label, "source_split": "test"}],
         )
+    for foreign in (
+        {"proposer_family": "dp"},
+        {"augmentation": "one_shot"},
+        {"model_hash": "c" * 64},
+        {"proposer_hash": "0" * 64},
+        {"proposer_hash": "invalid"},
+    ):
+        with pytest.raises(ValueError, match="parent|teachers"):
+            fit_policy(
+                data,
+                family,
+                cfg,
+                30,
+                tmp_path / "bad",
+                "cpu",
+                labels=[label, {**label, **foreign, "id": "second"}],
+            )
     demo = fit_policy(data, family, cfg, 30, tmp_path / "demo", "cpu")
     full = fit_policy(data, family, cfg, 30, tmp_path / "full", "cpu", labels=[label])
     fit_policy(data, family, cfg, 30, tmp_path / "part", "cpu", labels=[label], stop_after=2)
@@ -102,6 +124,16 @@ def test_mixed_policy_fit_and_resume(tmp_path, family):
         b, load_policy(data, full, "cpu").sample(data.policy_history(eid, 1), 728)[1]
     )
     ma, mb, md = [read(x.parent / "manifest.json") for x in (full, resumed, demo)]
+    # Both ordinary student families fit the identical FM-authored labels under
+    # their own generative loss and inference schedule.
+    assert p.cfg["family"] == family and p.manifest["label_source"] == {
+        "proposer_family": "fm",
+        "augmentation": "continuation",
+        "model_kind": "fixture",
+        "model_hash": "a" * 64,
+        "proposer_hash": "b" * 64,
+    }
+    assert md["label_source"] is None
     assert ma["initialization_hash"] == mb["initialization_hash"] == md["initialization_hash"]
     assert ma["order_digest"] == mb["order_digest"] and mb["unique_labels_seen"] == 1
     assert (mb["original_targets"], mb["synthetic_targets"]) == (15, 5)

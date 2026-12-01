@@ -5,6 +5,7 @@ import torch
 from scipy.spatial import cKDTree
 
 from rechunk.artifacts import digest, serial
+from .protocol import configured_metrics
 from .solvers import AngleChart, Problem, solve
 
 
@@ -67,18 +68,22 @@ def make_bank(data, policy, family, seed, split, count, config, policy_hash):
         )
         try:
             intended, applied = policy.sample(data.policy_history(e, t), noise)
-            if (
-                np.shape(applied) != (config["H"], data.spec.action_dim)
-                or not np.isfinite(intended).all()
-                or not np.isfinite(applied).all()
-            ):
-                raise FloatingPointError("invalid policy draw")
-            row.update(
-                intended_chunk=intended,
-                applied_chunk=applied,
-                applied_prefix=applied[:k],
-                status="sampled",
-            )
+            intended, applied = np.asarray(intended), np.asarray(applied)
+            if any(chunk.dtype.kind not in "iuf" for chunk in (intended, applied)):
+                raise FloatingPointError("policy draw is not a real numeric action block")
+            row.update(intended_chunk=intended, applied_chunk=applied)
+            expected = (config["H"], data.spec.action_dim)
+            if intended.shape != expected or applied.shape != expected:
+                raise FloatingPointError(
+                    f"expected intended and applied shapes {expected}; received {intended.shape} and {applied.shape}"
+                )
+            if not np.isfinite(intended).all() or not np.isfinite(applied).all():
+                raise FloatingPointError("nonfinite policy draw")
+            if not np.array_equal(applied, data.project(intended)):
+                raise FloatingPointError(
+                    "applied chunk differs from the native projection of the intended chunk"
+                )
+            row.update(applied_prefix=applied[:k], status="sampled")
         except FloatingPointError as exc:
             row.update(status="invalid_proposal", error=str(exc), applied_prefix=None)
         draws.append(serial(row))
@@ -253,6 +258,20 @@ class Case:
             model_hash,
         )
         self.radius = c["edit_radius"] if radius is None else radius
+        self.Q, self.R = configured_metrics(c, data.spec, B)
+        self.metrics = {}
+        for key, matrix, coordinates in (
+            ("Q", self.Q, "full normalized encoded history"),
+            ("R", self.R, "time-major normalized action block"),
+        ):
+            value = array(matrix)
+            self.metrics[key] = dict(
+                coordinates=coordinates,
+                dimension=len(value),
+                sha256=digest(value),
+                form="identity" if np.array_equal(value, np.eye(len(value))) else "dense_spd",
+            )
+        self.metric_hash = digest(self.metrics)
         e, q = bank["episode_id"], bank["q"]
         ep = data.episode(e)
         self.ue = np.array(ep.actions[q : q + B])
@@ -281,6 +300,8 @@ class Case:
             admissible=self.margins,
             admissibility_rollout=True,
             chart=chart,
+            Q=self.Q,
+            R=self.R,
         )
 
     def domain(self, histories):
@@ -363,6 +384,8 @@ class Case:
             applied_prefix=None if is_ccil else self.bank["applied_prefix"],
             expert_prefix=self.bank["expert_prefix"],
             precision="float64",
+            metrics=self.metrics,
+            metric_hash=self.metric_hash,
             sampling_seed=self.bank["noise_seed"],
             calibration_hash=digest(self.cal),
             privilege="analytic_oracle" if self.kind == "oracle" else "learned_original_train",
@@ -374,6 +397,25 @@ class Case:
             native_reliable=False,
             solver=None,
         )
+        if is_ccil:
+            row.update(
+                query_origin="generated_history_root",
+                initialization_history=array(p.he),
+                generated_history=None,
+                predicted_query=None,
+                query_deviation=None,
+                history_displacement=None,
+                history_displacement_Q=None,
+                history=None,
+                already_adequate=None,
+                unchanged_path=None,
+                unchanged_norm=None,
+                proposed_normalized=draw["normalized"],
+                ccil_sigma=draw["sigma"],
+                ccil_seed=draw["noise_seed"],
+            )
+        else:
+            row["query_origin"] = "policy_prefix_rollout"
         if self.cal.get("status") == "nonfinite_calibration":
             return serial(
                 {
@@ -432,8 +474,6 @@ class Case:
         row.update(
             model_anchor=array(p.he),
             model_target=array(p.y),
-            predicted_query=array(p.hq),
-            query_deviation=float(torch.linalg.vector_norm(p.hq - p.he)),
             native_reliable=reliable,
             expert_replay=dict(
                 query_rms=eq, endpoint_rms=end, query_native=native_q, endpoint_native=native_end
@@ -446,18 +486,22 @@ class Case:
             mesh_intervals=c["mesh_intervals"],
             ccil_radius=c["ccil_history_radius"],
         )
-        if is_ccil:
-            disturbed = np.asarray(draw["normalized"])
-            row.update(
-                proposed_normalized=disturbed,
-                ccil_sigma=draw["sigma"],
-                ccil_seed=draw["noise_seed"],
-            )
-        else:
-            disturbed = None
+        disturbed = np.asarray(draw["normalized"]) if is_ccil else None
         sol = solve(p, method, settings=settings, initial=initial, disturbed=disturbed)
         row["solver"] = sol
-        h = vector(sol["h"]) if is_ccil and sol.get("h") is not None else p.hq
+        if is_ccil and not sol["success"]:
+            check(False, sol["status"])
+            return serial({**row, "reasons": flags, "primary_reason": flags[0]})
+        h = vector(sol["h"]) if is_ccil else p.hq
+        delta = h - p.he
+        row.update(predicted_query=array(h), query_deviation=float(delta.norm()))
+        if is_ccil:
+            distance = float((delta @ p.Q @ delta).clamp_min(0).sqrt())
+            row.update(
+                generated_history=array(h),
+                history_displacement=distance,
+                history_displacement_Q=distance,
+            )
         ue = p.ue
         with torch.no_grad():
             base = rollout(self.model, h, torch.cat((ue, self.follow)))
@@ -472,8 +516,7 @@ class Case:
             unchanged_norm=original,
             already_adequate=bool(adequate),
         )
-        if not is_ccil or sol.get("success"):
-            check(not adequate, "already_adequate")
+        check(not adequate, "already_adequate")
         if not sol["success"]:
             check(False, sol["status"])
         candidate = sol.get("U") if sol["success"] else sol.get("trial_U")
@@ -513,8 +556,6 @@ class Case:
             for key, v in {**recovery, **{f"suffix_{key}": x for key, x in m.items()}}.items():
                 check(v >= -1e-12, key)
             if is_ccil:
-                distance = float(torch.linalg.vector_norm(h - p.he))
-                row["history_displacement"] = distance
                 check(distance <= c["ccil_history_radius"] + 1e-12, "ccil_history_radius")
             if not flags:
                 row["accepted"] = True
@@ -530,6 +571,7 @@ class Case:
                     proposer_family=row["family"],
                     proposer_hash=row["proposer_hash"],
                     model_hash=self.model_hash,
+                    metric_hash=self.metric_hash,
                     source_kind="model_generated_training_target"
                     if row["split"] == "train"
                     else "diagnostic_target",

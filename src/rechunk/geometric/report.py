@@ -50,7 +50,14 @@ def _rollout_tables(rows):
             continue
         key = (r["seed"], r["family"], r["model_kind"], r["condition"], mode)
         if mode == "nominal":
-            r = {**r, "success": r.get("nominal_success", r["success"])}
+            hold = r.get("nominal_hold") or {}
+            r = {
+                **r,
+                **hold,
+                "success": r.get("nominal_success", r["success"]),
+                "score": r.get("nominal_score", r.get("score")),
+                "censored": hold.get("recovery_steps", r.get("recovery_steps")) is None,
+            }
         by[key].append(r)
         stratified[(*key, r.get("scheduled_phase"), r["bias"], r.get("exposure"))].append(r)
         demo = demos.get((r["seed"], r["family"], r["case_id"]))
@@ -252,6 +259,19 @@ def _collect(run, out, plan, selected_b):
         for a in ev.get("audits", []):
             baseline = (a.get("branches") or {}).get("unchanged", {})
             info = {k: v for k, v in a.items() if k not in ("trace", "branches")}
+            if config["task"] == "pendulum_recovery":
+                tr = read(epoch / a["trace"])
+                branch = (tr.get("branches") or {}).get("unchanged") or {}
+                if branch.get("poses") and branch.get("velocities"):
+                    info["query_theta_rad"] = branch["poses"][0][0]
+                    info["query_omega_rad_s"] = branch["velocities"][0][0]
+                if tr.get("expert") and len(tr["expert"]) > 1:
+                    recorded = np.asarray(tr["expert"])[:, 0]
+                    info["demonstration_phase_path"] = np.column_stack(
+                        (recorded[1:], np.diff(recorded) / 0.1)
+                    ).tolist()
+                    info["demonstrated_theta"] = tr["expert"][1][0]
+                    info["demonstrated_omega"] = (tr["expert"][1][0] - tr["expert"][0][0]) / 0.1
             if config["task"] == "pusht":
                 measured = read(epoch / a["trace"])
                 branch = (measured.get("branches") or {}).get("unchanged") or {}
@@ -310,24 +330,39 @@ def _collect(run, out, plan, selected_b):
     # Keep one prespecified query per family/seed, with all model conditions in
     # separate movies, plus explicitly labeled outcome-selected diagnostics.
     groups = [("preselected", k, v) for k, v in sorted(cases.items())]
+    diagnostic_ids = set()
     for status in ("accepted", "rejected"):
         candidates = [
             (k, v)
             for k, v in audit_sources.items()
             if any(
-                bool(r.get("accepted")) == (status == "accepted") and r["method"] == "continuation"
+                bool(r.get("accepted")) == (status == "accepted")
+                and bool((r.get("branches") or {}).get("teacher"))
                 for r, _ in v
             )
         ]
         if candidates:
-            k, v = min(candidates, key=lambda kv: digest(kv[0]))
-            if k not in cases:
-                groups.append(("diagnostic-" + status, k, v))
+            distinct = [(k, v) for k, v in candidates if k[2] not in diagnostic_ids]
+            k, v = min(distinct or candidates, key=lambda kv: digest(kv[0]))
+            diagnostic_ids.add(k[2])
+            groups.append(("diagnostic-" + status, k, v))
     media = []
     for role, cohort, src in groups:
         seed, family, sid, kind = cohort
         key = f"{role}-{seed}-{family}-{kind}-{sid}"
-        title = f"{family.upper()} · {kind} · {role} · episode {src[0][0]['episode_id']}"
+        label = role
+        if role.startswith("diagnostic-"):
+            accepted = role == "diagnostic-accepted"
+            methods = sorted(
+                {
+                    a["method"]
+                    for a, _ in src
+                    if bool(a.get("accepted")) == accepted
+                    and bool((a.get("branches") or {}).get("teacher"))
+                }
+            )
+            label = role + " (" + ", ".join(methods) + ")"
+        title = f"{family.upper()} · {kind} · {label} · episode {src[0][0]['episode_id']}"
         trace_rows = []
         for a, path in src:
             tr = read(path)
@@ -347,7 +382,20 @@ def _collect(run, out, plan, selected_b):
         )
         write_json(numbers / (key + ".json"), case)
         movie = case_movie(config["task"], trace_rows, out / "media" / key, title)
-        media.append(dict(key=key, title=title, role=role, **(movie or {"frames": 0})))
+        missing = {
+            a["method"]: ", ".join(a["reasons"]) or "unavailable branch"
+            for a, _ in src
+            if not (a.get("branches") or {}).get("teacher")
+        }
+        media.append(
+            dict(
+                key=key,
+                title=title,
+                role=role,
+                unexecuted_teachers=missing,
+                **(movie or {"frames": 0}),
+            )
+        )
         if (
             trace_rows
             and movie
@@ -603,6 +651,13 @@ def _document(out, base, plan, selection, values, figures):
         + "</section>"
     )
     d.append(
+        picture(
+            "cost-curves",
+            "Coverage and residual quality against computation",
+            "Each threshold counts recorded solves that finished by that cost. Quality uses their available residuals; the output count is shown separately. These retrospective curves include failed work and cached continuation initialization. A fixed-budget comparison would require new capped runs.",
+        )
+    )
+    d.append(
         '<section id="solver"><h2>Numerical paths</h2><p>'
         + html.escape(
             config["scope"].title()
@@ -650,6 +705,14 @@ def _document(out, base, plan, selection, values, figures):
                 "pendulum-dynamics",
                 "Pendulum recovery trajectory",
                 "The dot marks the shared query. Vertical dotted lines mark the B-step endpoint. Angular velocity is a diagnostic reconstructed from angle or measured from the simulator.",
+            )
+        )
+    if config["task"] == "pendulum_recovery":
+        d.append(
+            picture(
+                "pendulum-query-phase",
+                "Accepted and rejected common query states",
+                "Each axis compares one model and teacher. The grey curves are recorded demonstration segments in the same audited windows. Points mark independently restored physical queries, colored by each teacher’s acceptance decision.",
             )
         )
     if config["task"] == "pusht":
@@ -763,6 +826,13 @@ def _document(out, base, plan, selection, values, figures):
                 + link("numbers/" + key + ".json", "Case records")
                 + "</p>"
             )
+        missing = item.get("unexecuted_teachers", {})
+        if missing:
+            d.append(
+                "<p>Corrective commands unavailable for "
+                + html.escape(" · ".join(f"{m} ({status})" for m, status in missing.items()))
+                + ".</p>"
+            )
         d.append("</article>")
     if not values["media"]:
         d.append("<p>No physical case record available at this stage.</p>")
@@ -793,7 +863,10 @@ def build_report(run_dir):
         config = {**config, "report_B": selected_b}
         values = _collect(run, out, plan, selected_b)
         write_json(out / "numbers" / "selection.json", selection)
+        costs, points = fig.cost_curves(charts, values["rows"], config)
+        _csv(out / "numbers" / "retrospective-completion-curves.csv", points)
         figures = [
+            costs,
             fig.teacher_figures(charts, values["rows"], config),
             fig.dynamics_figure(charts, values["forecasts"], config["task"]),
             fig.solver_figure(charts, values["examples"]),
@@ -805,7 +878,12 @@ def build_report(run_dir):
             fig.strata_figure(charts, values["strata"], values["performances"]),
         ]
         if config["task"] == "pendulum_recovery":
-            figures.append(fig.pendulum_figure(charts, values["phase"]))
+            figures.extend(
+                [
+                    fig.pendulum_figure(charts, values["phase"], values["audits"]),
+                    fig.query_phase_figure(charts, values["audits"]),
+                ]
+            )
         files = {
             str(f.relative_to(out)): file_hash(f) for f in sorted(out.rglob("*")) if f.is_file()
         }
@@ -826,7 +904,17 @@ def build_report(run_dir):
         doc = _document(out, "editions/" + edition + "/", plan, selection, values, figures)
         dest = versions / edition
         if not dest.exists():
-            out.rename(dest)
+            try:
+                out.rename(dest)
+            except OSError:
+                if not dest.is_dir():
+                    raise
+        if out.exists():
+            for asset in [*files, "manifest.json"]:
+                path = dest / asset
+                if not path.exists() or file_hash(path) != file_hash(out / asset):
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    os.replace(out / asset, path)
         # Existing published pages and all their referenced assets remain coherent
         # through interruption. The validated entry page is replaced last.
         tmp_index = Path(tmp) / "index.html"
@@ -873,6 +961,8 @@ def validate_report(directory):
         raise ValueError("published gallery does not have one complete edition")
     edition = directory / "editions" / editions.pop()
     manifest = read(edition / "manifest.json")
+    if edition.name != digest([manifest["files"], manifest["report_source_sha256"]])[:16]:
+        raise ValueError("published gallery manifest identity mismatch")
     for p, expected in manifest["files"].items():
         if file_hash(edition / p) != expected:
             raise ValueError(f"changed published asset {p}")

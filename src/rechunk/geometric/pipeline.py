@@ -449,6 +449,26 @@ def students(run, out, data, p, seed):
             or payload["model_kind"] != kind
         ):
             raise ValueError("Invalid training dataset parent")
+        expected_model = next(m["hash"] for m in fit_idx["models"] if m["model_kind"] == kind)
+        expected_proposer = next(m["hash"] for m in fit_idx["proposers"] if m["family"] == fam)
+        # Paired-subset dataset names retain the underlying teacher's original labels.
+        teacher = {
+            "direct_common_continuation": "direct",
+            "continuation_common_direct": "continuation",
+            "geodesic_common": "geodesic",
+            "continuation_common_geodesic": "continuation",
+            "unchanged_common_geodesic": "unchanged_at_continuation",
+        }.get(name, name)
+        for label in payload["rows"]:
+            if (
+                label["proposer_family"] != fam
+                or label["proposer_hash"] != expected_proposer
+                or label["model_kind"] != kind
+                or label["model_hash"] != expected_model
+                or label["augmentation"] != teacher
+                or label["source_kind"] != "model_generated_training_target"
+            ):
+                raise ValueError("Individual label disagrees with frozen comparison parents")
         path = fit_policy(
             data, fam, c, seed, out / fam / kind / name, p["device"], labels=payload["rows"]
         )

@@ -1,6 +1,7 @@
 """Plan, run, verify and rebuild geometric corrective-target experiments locally."""
 
 import argparse
+from collections import Counter
 import importlib
 import json
 import os
@@ -8,9 +9,10 @@ from pathlib import Path
 import sys
 import tempfile
 
+import numpy as np
 import imageio_ffmpeg
 import torch
-from rechunk.artifacts import file_hash, read
+from rechunk.artifacts import digest, file_hash, read
 from .data import Data, SPECS, prepare
 from .protocol import STAGES, checked, freeze, plan, receipt, stagepath, verify_plan
 
@@ -63,6 +65,83 @@ def doctor(root):
     )
 
 
+def _validate_attempts(run, index, data, c, fit):
+    split = index["split"]
+    bank_rows = {}
+    for entry in [*index["banks"], *index.get("ccil_banks", [])]:
+        path = run / entry["path"]
+        if file_hash(path) != entry["hash"]:
+            raise ValueError(f"Changed proposal bank {path}")
+        contents = checked(path)
+        if contents["split"] != split or contents["data_ids"] != data.ids:
+            raise ValueError(f"Invalid bank provenance {path}")
+        bank_rows[entry["path"]] = (
+            entry["hash"],
+            {row["id"]: (row["episode_id"], row["q"]) for row in contents["rows"]},
+        )
+    calibrations = {digest(checked(run / path)) for path in index["calibrations"]}
+    models = {m["model_kind"]: m["hash"] for m in fit["models"]}
+    props = {m["family"]: m["hash"] for m in fit["proposers"]}
+    n = Counter()
+    for path in index["attempt_files"]:
+        row = checked(run / path)
+        b = row["B"]
+        e = row["episode_id"]
+        sha, bank = bank_rows[row["bank_path"]]
+        if (
+            row["data_ids"] != data.ids
+            or row["split"] != split
+            or e not in data.split[split]
+            or row["q"] != row["t"] + c["K"]
+            or row["K"] != c["K"]
+            or row["H"] != c["H"]
+            or row["t"] not in data.correction_times(e, c["H"], c["K"], b, c["L_f"])
+            or (e, row["q"]) != bank.get(row["id"])
+            or sha != row["bank_hash"]
+            or row["model_hash"] != models[row["model_kind"]]
+            or row["proposer_hash"] != props[row["family"]]
+            or row["calibration_hash"] not in calibrations
+            or row["accepted"] != (row["label"] is not None)
+        ):
+            raise ValueError(f"Invalid attempt schema or lineage at {path}")
+        if row["accepted"]:
+            label = row["label"]
+            target = np.asarray(label["target"], dtype=float)
+            if (
+                label["id"] != row["id"]
+                or label["source_split"] != split
+                or label["data_ids"] != data.ids
+                or target.shape != (c["H"], data.spec.action_dim)
+                or not np.isfinite(target).all()
+                or not np.allclose(target, data.project(target), atol=1e-8, rtol=0)
+                or not np.array_equal(
+                    target[b:], data.episode(e).actions[row["q"] + b : row["q"] + c["H"]]
+                )
+            ):
+                raise ValueError(f"Invalid native target or recorded suffix at {path}")
+        n[
+            (
+                row["family"],
+                row["model_kind"],
+                b,
+                row["edit_radius"],
+                row["method"],
+                row.get("ccil_sigma"),
+            )
+        ] += 1
+    for panel in index["panels"]:
+        key = tuple(
+            panel[k] for k in ("family", "model_kind", "B", "radius", "method", "ccil_sigma")
+        )
+        if (
+            n.pop(key, 0) != panel["count"]
+            or sum(panel["primary_counts"].values()) != panel["count"]
+        ):
+            raise ValueError("Panel denominator differs from underlying attempts")
+    if n:
+        raise ValueError("Unreported method or cohort")
+
+
 def validate(run):
     p = verify_plan(run, code=False)
     c = p["config"]
@@ -78,7 +157,6 @@ def validate(run):
         != checked(stagepath(run, c["seeds"][0], "screen") / "receipt.json")["checksum"]
     ):
         raise ValueError("Selection evidence no longer matches screen")
-    bank_hashes = {}
     counts = {}
     for seed in c["seeds"]:
         parents = {"plan": p["checksum"]}
@@ -96,19 +174,15 @@ def validate(run):
                 for entry in index.get(key, []):
                     if file_hash(run / entry["path"]) != entry["hash"]:
                         raise ValueError("changed artifact parent")
-            for path in index.get("attempt_files", []):
-                row = checked(run / path)
-                if row["bank_path"] not in bank_hashes:
-                    bank_hashes[row["bank_path"]] = file_hash(run / row["bank_path"])
-                if (
-                    row["data_ids"] != data.ids
-                    or row["split"] != index["split"]
-                    or row["episode_id"] not in data.split[row["split"]]
-                    or bank_hashes[row["bank_path"]] != row["bank_hash"]
-                    or row["accepted"] != (row["label"] is not None)
-                    or (row["accepted"] and len(row["label"]["target"]) != c["H"])
-                ):
-                    raise ValueError(f"invalid attempt schema/lineage at {path}")
+            if stage == "fit":
+                fit = index
+            if "attempt_files" in index:
+                _validate_attempts(run, index, data, c, fit)
+            if stage == "evaluate" and (d / "heldout_teachers/index.json").exists():
+                held = read(d / "heldout_teachers/index.json")
+                if c["scope"] != "final" or held["split"] != "test":
+                    raise ValueError("Unexpected held-out teacher bank")
+                _validate_attempts(run, held, data, c, fit)
             if stage == "students":
                 for entry in index["conditions"]:
                     if (
@@ -227,8 +301,6 @@ def main():
                     if info.get("error"):
                         rows[s + "_error"] = info["error"]
                 if s in ("students", "labels") and (d / "index.json").exists():
-                    from collections import Counter
-
                     rows[s + "_conditions"] = dict(
                         Counter(r["status"] for r in read(d / "index.json")["conditions"])
                     )

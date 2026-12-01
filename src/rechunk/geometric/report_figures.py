@@ -1,6 +1,7 @@
 """Publication figures from compact numerical records and selected physical traces."""
 
 import hashlib
+import textwrap
 from collections import Counter, defaultdict
 
 import matplotlib
@@ -39,7 +40,8 @@ def empty(ax, message):
     ax.text(
         0.5,
         0.52,
-        message,
+        textwrap.fill(message, width=36),
+        fontsize=9,
         transform=ax.transAxes,
         ha="center",
         va="center",
@@ -117,10 +119,18 @@ def teacher_figures(out, records, config):
                 yy.append(np.mean([rr[i]["accepted"] for i in indices]))
             dev.plot(xx, yy, "o-", ms=4, color=color(m), label=short(m))
         if aligned:
-            achieved = sum(r["accepted"] for r in aligned) / len(aligned)
-            times = [r["seconds"] for r in aligned if finite(r["seconds"])]
-            if times:
-                work.scatter(np.mean(times), achieved, color=color(m), label=short(m), s=40)
+            timed = sorted(
+                (r["seconds"], int(r["accepted"])) for r in aligned if finite(r["seconds"])
+            )
+            if timed:
+                times, achieved = zip(*timed, strict=True)
+                work.step(
+                    [0, *times],
+                    [0, *(np.cumsum(achieved) / len(aligned))],
+                    where="post",
+                    color=color(m),
+                    label=short(m),
+                )
     dev.set(
         title=f"Neural B{config.get('report_B', 4)} · baseline prefix deviation",
         xlabel="Mean normalized query displacement",
@@ -128,15 +138,15 @@ def teacher_figures(out, records, config):
         ylim=(-0.04, 1.04),
     )
     if not dev.lines:
-        empty(dev, "No measured neural B4 prefix deviations")
+        empty(dev, "No measured neural prefix deviations")
     work.set(
         title=f"Neural B{config.get('report_B', 4)} · cost across all attempts",
-        xlabel="Mean seconds per attempt incl. initialization",
+        xlabel="Recorded completion cost per query (seconds)",
         ylabel="Useful fraction",
         ylim=(-0.04, 1.04),
     )
-    if not work.collections:
-        empty(work, "No timed neural B4 attempts")
+    if not work.lines:
+        empty(work, "No timed neural attempts")
     else:
         work.legend(fontsize=7)
     reasons = Counter(r["reason"] for r in rows if not r["accepted"])
@@ -193,10 +203,27 @@ def solver_figure(out, examples):
     fig, axes = plt.subplots(2, 3, figsize=(12, 7), layout="constrained")
     r = examples.get("continuation")
     fig.suptitle(
-        "Continuation · artificial deformation parameter s", x=0.02, ha="left", weight="bold"
+        "Continuation · artificial deformation parameter s\n" + example_label(r),
+        x=0.02,
+        ha="left",
+        weight="bold",
     )
     trace = (r or {}).get("solver") or {}
-    nodes = trace.get("trace", [])
+    nodes = []
+    for saved in trace.get("trace", []):
+        point = {**(saved.get("details") or {}), **saved}
+        if "tangent_point_residual_inf" in point:
+            point.setdefault("residual_inf", point["tangent_point_residual_inf"])
+        nodes.append(point)
+    if not nodes and trace.get("status") == "incompatible_direction" and "singular_values" in trace:
+        nodes = [
+            {
+                **trace,
+                "s": 0.0,
+                "accepted": False,
+                "residual_inf": trace.get("tangent_point_residual_inf"),
+            }
+        ]
     accepted = [p for p in nodes if p.get("accepted") and "U" in p and "s" in p]
     a, b, c, d, e, f = axes.flat
     for ax, key, title in (
@@ -216,26 +243,77 @@ def solver_figure(out, examples):
                     [p[key] for p in rr],
                     marker,
                     ms=4,
-                    label="accepted" if ok else "rejected",
+                    label="accepted" if ok else "failed lift / rejected",
+                    color="#007c82" if ok else "#ac4335",
+                )
+        threshold = (
+            "compatibility_tolerance"
+            if key == "compatibility_residual"
+            else "endpoint_tolerance"
+            if key == "residual_inf"
+            else None
+        )
+        if threshold:
+            values = [
+                (p["s"], p.get(threshold, trace.get(threshold)))
+                for p in nodes
+                if finite(p.get("s")) and finite(p.get(threshold, trace.get(threshold)))
+            ]
+            if values:
+                ax.plot(
+                    *zip(*values, strict=True),
+                    ".--",
+                    lw=1,
+                    ms=5,
+                    color="#59646a",
+                    label="Numerical threshold",
                 )
         if ax.lines:
             ax.legend(fontsize=7)
         else:
-            empty(ax, "No values recorded before termination")
+            empty(
+                ax,
+                "No trial step before termination"
+                if key == "ds"
+                else "No values recorded before termination",
+            )
         ax.set(title=title, xlabel="s")
         ax.set_yscale("symlog", linthresh=1e-12)
-    if accepted:
-        for p in accepted:
-            spectrum = p.get("singular_values", [])
-            if spectrum:
-                d.scatter(np.full(len(spectrum), p["s"]), spectrum, c="#357786", s=12)
-        for key in ("action_box", "edit", "support"):
-            pts = [(p["s"], p.get("margins", {}).get(key)) for p in accepted]
-            pts = [x for x in pts if finite(x[1])]
-            if pts:
-                e.plot(*zip(*pts, strict=True), ".-", label=key)
-        if e.lines:
-            e.legend(fontsize=7)
+        ax.set_ylim(bottom=0)
+    for ok in (True, False):
+        rr = [p for p in nodes if p.get("accepted") == ok and p.get("singular_values")]
+        for j, p in enumerate(rr):
+            values = p["singular_values"]
+            d.scatter(
+                np.full(len(values), p["s"]),
+                values,
+                color="#357786" if ok else "#ac4335",
+                marker="o" if ok else "x",
+                s=16,
+                label=(("accepted" if ok else "failed lift") + f" · rank {p.get('rank', '?')}")
+                if j == 0
+                else None,
+            )
+        thresholds = [(p["s"], p["rank_threshold"]) for p in rr if finite(p.get("rank_threshold"))]
+        if thresholds:
+            d.plot(
+                *zip(*thresholds, strict=True), ".--", color="#505862", lw=1, label="SVD threshold"
+            )
+    if d.collections:
+        d.legend(fontsize=7)
+    else:
+        empty(d, "No evaluated singular spectrum")
+    margins_nodes = accepted or ([trace["last_valid"]] if trace.get("last_valid") else [])
+    for key in ("action_box", "edit", "support"):
+        pts = [(p.get("s"), p.get("margins", {}).get(key)) for p in margins_nodes]
+        pts = [x for x in pts if all(finite(v) for v in x)]
+        if pts:
+            e.plot(*zip(*pts, strict=True), "o-", ms=3, label=key)
+    if e.lines:
+        e.legend(fontsize=7)
+    else:
+        empty(e, "No measured admissibility margins")
+    if len(accepted) > 1:
         u = np.asarray([p["U"] for p in accepted])
         if u.ndim >= 2:
             arr = u.reshape(len(u), -1)
@@ -246,21 +324,27 @@ def solver_figure(out, examples):
             )
             fig.colorbar(img, ax=f, label="Normalized action")
     else:
-        for ax in (d, e, f):
-            empty(ax, "No accepted continuation nodes")
-    d.set(title="Full singular spectrum", xlabel="s", ylabel="Singular value", yscale="symlog")
+        empty(f, "No accepted deformation step")
+    d.set(title="Full singular spectrum", xlabel="s", ylabel="Singular value")
+    d.set_yscale("symlog", linthresh=1e-12)
     e.set(title="Bound and support margins", xlabel="s", ylabel="Margin in its native metric")
     f.set(
         title="Action sequence along the accepted path",
         xlabel="Physical action index × component",
         ylabel="Accepted s (rows in trace order)",
     )
+    d.set_ylim(bottom=0)
     return save(fig, out, "continuation")
 
 
 def geodesic_figure(out, examples):
     fig, axes = plt.subplots(1, 3, figsize=(11.5, 3.8), layout="constrained")
-    fig.suptitle("Joint geodesic · constrained mesh refinement", x=0.02, ha="left", weight="bold")
+    fig.suptitle(
+        "Joint geodesic · constrained mesh refinement\n" + example_label(examples.get("geodesic")),
+        x=0.02,
+        ha="left",
+        weight="bold",
+    )
     sol = (examples.get("geodesic") or {}).get("solver") or {}
     meshes = sol.get("meshes", [])
     for ax, (target, title) in zip(
@@ -295,6 +379,19 @@ def geodesic_figure(out, examples):
             empty(ax, sol.get("status", "No geodesic mesh result").replace("_", " "))
         ax.set_title(title)
         ax.grid(axis="y", alpha=0.2)
+    for ax in axes:
+        ax.set_ylim(bottom=0)
+    axes[0].ticklabel_format(useOffset=False, style="plain")
+    energies = [m.get("energy") for m in meshes if finite(m.get("energy"))]
+    if energies:
+        axes[0].text(
+            0.03,
+            0.05,
+            f"Final E = {energies[-1]:.8g}"
+            + (f"\nLast mesh ΔE = {energies[-1] - energies[-2]:+.2g}" if len(energies) > 1 else ""),
+            transform=axes[0].transAxes,
+            fontsize=8,
+        )
     return save(fig, out, "geodesic")
 
 
@@ -307,6 +404,20 @@ def physical_figure(out, physical):
         weight="bold",
     )
     pred, quality, follow = axes
+    controls = {
+        (r["seed"], r["family"], r["model_kind"], r["source_window_id"], r["B"]): r
+        for r in physical
+        if r["branch"] == "unchanged" and finite(r["predicted_rms"]) and finite(r["endpoint_rms"])
+    }
+    if controls:
+        pred.scatter(
+            [r["predicted_rms"] for r in controls.values()],
+            [r["endpoint_rms"] for r in controls.values()],
+            facecolors="none",
+            edgecolors=color("unchanged"),
+            s=33,
+            label="Unchanged policy-query control",
+        )
     for method in sorted({r["method"] for r in physical}):
         rows = [r for r in physical if r["method"] == method and r["branch"] == "teacher"]
         pairs = [
@@ -416,7 +527,7 @@ def performance_figure(out, rollouts):
     return save(fig, out, "student-performance")
 
 
-def pendulum_figure(out, case):
+def pendulum_figure(out, case, audits):
     fig, axes = plt.subplots(2, 2, figsize=(10, 7), layout="constrained")
     fig.suptitle("Pendulum · physical common-query recovery", x=0.02, ha="left", weight="bold")
     phase, angles, omega, torque = axes.ravel()
@@ -462,6 +573,23 @@ def pendulum_figure(out, case):
     for ax in axes.ravel():
         if not ax.lines:
             empty(ax, "No saved physical case trace")
+    for ok in (False, True):
+        rr = [
+            r
+            for r in audits
+            if bool(r.get("accepted")) == ok
+            and r["method"] == "continuation"
+            and r.get("query_theta_rad") is not None
+        ]
+        if rr:
+            phase.scatter(
+                [r["query_theta_rad"] for r in rr],
+                [r["query_omega_rad_s"] for r in rr],
+                marker="o" if ok else "x",
+                s=18,
+                color="#1f7664" if ok else "#ac4a3e",
+                label="Audited query · " + ("accepted" if ok else "rejected"),
+            )
     phase.set(title="Phase portrait", xlabel="Angle (rad)", ylabel="Angular velocity (rad/s)")
     if phase.lines:
         phase.legend(fontsize=6)
@@ -516,6 +644,8 @@ def quality_figure(out, quality):
             ylabel="Mean normalized physical RMS",
             xlim=(-0.04, 1.04),
         )
+    for ax in axes:
+        ax.set_ylim(bottom=0)
     return save(fig, out, "cohort-quality")
 
 
@@ -644,4 +774,140 @@ def path_figure(out, examples):
     axes[2].set(
         title="Continuation along s", xlabel="Artificial source parameter s", ylabel="Count"
     )
+    axes[1].set_ylim(bottom=0)
     return save(fig, out, "solver-feasibility")
+
+
+def example_label(row):
+    if not row:
+        return "No numerical case at this horizon"
+    s = row.get("solver") or {}
+    return (
+        f"{row['family'].upper()} · {row['model_kind']} ({row.get('privilege', 'model')}) · seed {row['seed']} · "
+        f"B{row['B']} · episode {row['episode_id']}, t={row['t']} · solver {s.get('status', 'unavailable')}"
+    )
+
+
+def cost_curves(out, rows, config):
+    groups = defaultdict(list)
+    for row in _cohorts(rows, config):
+        if row["kind"] == "neural" and row["B"] == config["report_B"]:
+            groups[(row["seed"], row["method"])].append(row)
+    summaries = []
+    fig, axes = plt.subplots(3, 2, figsize=(11, 9), layout="constrained")
+    fig.suptitle(
+        f"Retrospective completion thresholds · validation FM / neural / B{config['report_B']}",
+        x=0.02,
+        ha="left",
+        weight="bold",
+    )
+    for (seed, method), rr in sorted(groups.items()):
+        for col, field in enumerate(("seconds", "transitions")):
+            completed = [r for r in rr if finite(r[field])]
+            if not completed:
+                continue
+            thresholds = np.unique(
+                np.r_[0, np.quantile([r[field] for r in completed], np.linspace(0, 1, 16))]
+            )
+            points = []
+            for cutoff in thresholds:
+                done = [r for r in completed if r[field] <= cutoff]
+                numerical = [r["solver_residual"] for r in done if finite(r["solver_residual"])]
+                p = dict(
+                    seed=seed,
+                    method=method,
+                    metric=field,
+                    cutoff=float(cutoff),
+                    attempts=len(rr),
+                    finished=len(done),
+                    useful=sum(r["accepted"] for r in done),
+                    outputs=len(numerical),
+                    median_residual=float(np.median(numerical)) if numerical else None,
+                )
+                p["coverage"] = p["useful"] / len(rr)
+                points.append(p)
+                summaries.append(p)
+            for i, key in enumerate(("coverage", "median_residual", "outputs")):
+                measured = [p for p in points if p[key] is not None]
+                if measured:
+                    axes[i, col].step(
+                        [p["cutoff"] for p in measured],
+                        [p[key] for p in measured],
+                        where="post",
+                        color=color(method),
+                        label=f"{short(method)} · {seed}",
+                    )
+    for col, name in enumerate(
+        ("Recorded wall seconds per query", "Recorded model transitions per query")
+    ):
+        for i, key in enumerate(
+            (
+                "Useful fraction of all attempts",
+                "Conditional median endpoint residual",
+                "Outputs with measured residual",
+            )
+        ):
+            ax = axes[i, col]
+            if not ax.lines:
+                empty(ax, "No measured outputs at this threshold")
+            elif i == 0:
+                ax.legend(fontsize=6, ncol=2)
+            ax.set(xlabel=name, ylabel=key)
+            if i == 1:
+                ax.set_yscale("symlog", linthresh=1e-10)
+            ax.set_ylim(bottom=0)
+            if i == 0:
+                ax.set_ylim(0, 1.04)
+    return save(fig, out, "cost-curves"), summaries
+
+
+def query_phase_figure(out, audits):
+    rows = [
+        r
+        for r in audits
+        if r.get("query_theta_rad") is not None
+        and r["method"] in ("continuation", "direct", "geodesic", "one_shot")
+    ]
+    methods = sorted({r["method"] for r in rows}) or ["No physical teacher records"]
+    kinds = sorted({r["model_kind"] for r in rows}) or ["unavailable"]
+    fig, axes = plt.subplots(
+        len(kinds),
+        len(methods),
+        figsize=(3.0 * len(methods) + 1, 2.65 * len(kinds) + 1),
+        sharex=True,
+        sharey=True,
+        squeeze=False,
+        layout="constrained",
+    )
+    fig.suptitle(
+        "Audited physical queries and recorded demonstrations", x=0.02, ha="left", weight="bold"
+    )
+    for ki, kind in enumerate(kinds):
+        for mi, method in enumerate(methods):
+            ax = axes[ki, mi]
+            rr = [r for r in rows if r["model_kind"] == kind and r["method"] == method]
+            for r in rr:
+                x = np.asarray(r.get("demonstration_phase_path", []))
+                if len(x):
+                    ax.plot(x[:, 0], x[:, 1], color="#aebdb4", alpha=0.7, lw=1)
+            for ok, marker, ink in ((False, "x", "#af493a"), (True, "o", "#117962")):
+                v = [r for r in rr if r["accepted"] == ok]
+                if v:
+                    ax.scatter(
+                        [r["query_theta_rad"] for r in v],
+                        [r["query_omega_rad_s"] for r in v],
+                        s=30,
+                        marker=marker,
+                        color=ink,
+                        label=f"{'accepted' if ok else 'rejected'} ({len(v)})",
+                    )
+            if rr:
+                ax.legend(fontsize=7)
+            else:
+                empty(ax, "No audited common query")
+            if ki == len(kinds) - 1:
+                ax.set_xlabel("Angle (rad)")
+            if mi == 0:
+                ax.set_ylabel("Angular velocity (rad/s)")
+            ax.set_title(f"{kind} · {short(method)}", fontsize=10)
+    return save(fig, out, "pendulum-query-phase")
