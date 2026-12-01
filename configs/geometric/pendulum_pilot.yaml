@@ -1,0 +1,31 @@
+inherits: defaults.yaml
+task: pendulum_recovery
+study: pilot
+scope: development
+seeds:
+- 17
+models:
+- oracle
+- structured
+- neural
+families:
+- fm
+- dp
+wm_steps: 5000
+fm_steps: 5000
+dp_steps: 5000
+train_proposals: 600
+screen_cases: 256
+audit_cases: 64
+geodesic_cases: 64
+mesh_intervals:
+- 8
+- 16
+- 32
+B_panel:
+- 4
+edit_radius: 16
+matched_cases: 256
+eval_resets: 50
+eval_episode_limit: 40
+diagnostic_students: false

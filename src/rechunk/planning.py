@@ -22,8 +22,8 @@ METRICS = {
 
 def validate(c):
     d = c["condition"]
-    if not 1 <= d["B"] <= d["K"] < d["H"] or d["L"] < 1 or d["L_f"] < 0 or d["M"] < 1:
-        raise ValueError("require 1 <= B <= K < H, L >= 1, L_f >= 0 and M >= 1")
+    if not (1 <= d["B"] <= d["H"] and 1 <= d["K"] < d["H"]) or d["L"] < 1 or d["L_f"] < 0 or d["M"] < 1:
+        raise ValueError("require 1 <= B <= H and 1 <= K < H, L >= 1, L_f >= 0 and M >= 1")
     if len(set(c["tasks"])) != len(c["tasks"]) or len(set(c["seeds"])) != len(c["seeds"]):
         raise ValueError("repeated task or seed")
     controls = c.get("policy_controls", [])

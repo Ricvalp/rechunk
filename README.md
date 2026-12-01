@@ -1,5 +1,11 @@
 # ReCHUNK corrective targets
 
+## Geometric corrective-target experiments
+
+The pendulum recovery and Push-T studies train ordinary flow-matching and diffusion policies on demonstrated and model-generated action chunks. The new studies have their own data manifests, experiment commands and local reports. [Run the experiments](RUN_EXPERIMENTS.md) · [Implementation and validation results](IMPLEMENTATION_GEOMETRIC_CORRECTIONS.md)
+
+## Earlier revision-policy experiments
+
 This repository tests whether a model trained on fixed demonstrations can label useful corrections to a policy's previous action chunk. The teacher predicts a generated prefix, optimizes a short correction, and filters it using model predictions and a training-only support index. At deployment, a learned policy emits native commands from its observed history. Every method uses the same original training episodes.
 
 The experiments cover the original Diffusion Policy Push-T simulator and two inertial-navigation conditions. The primary Push-T data budget is 185 training episodes from the original 206-episode release. Every fitting component starts from scratch except the explicitly separated generic-DINO comparison.

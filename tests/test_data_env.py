@@ -55,7 +55,11 @@ def test_temporal_contract_and_episode_end():
         ]
     # Cover follow-through exceeding the copied tail.
     assert list(valid_anchors(14, "teacher", L=1, H=5, K=4, B=4, L_f=3)) == [0, 1, 2]
-    for k, b in [(5, 2), (2, 3)]:
+    for b in (3, 5):
+        assert list(valid_anchors(14, "teacher", H=5, K=2, B=b)) == [
+            t for t in range(1, 14) if t + 2 + 5 <= 14 and t + 2 + b + 2 < 14
+        ]
+    for k, b in [(5, 2), (2, 6)]:
         with pytest.raises(ValueError):
             valid_anchors(14, "teacher", H=5, K=k, B=b)
     init, mask = history(e, 0, 3, ident())

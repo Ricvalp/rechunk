@@ -420,19 +420,19 @@ def build_labels(ds, proposals, predictor, calibration, cfg, out_dir, *, ensembl
         if (
             p.get("source_kind") != "frozen_policy_proposal"
             or p.get("source_split") != "train"
-            or p.get("method") != "R"
+            or p.get("method") not in ("W0", "F", "R", "DP")
             or any(p.get(k) != v for k, v in lineage(ds).items())
             or any(p.get(k) != cfg[k] for k in ("L", "H", "K"))
         ):
             raise ValueError(
-                "synthetic fitting requires compatible, original-train, frozen R proposals"
+                "synthetic fitting requires compatible, original-train, demonstration-only policy proposals"
             )
         ds.require_train(p["episode_id"])
         if p["t"] % cfg["K"]:
             raise ValueError("teacher proposal is not a recorded decision boundary")
         parent = p["proposal_checkpoint_hash"]
         if not parent or (producer and producer != parent):
-            raise ValueError("mixed or missing frozen R checkpoint")
+            raise ValueError("mixed or missing frozen proposer checkpoint")
         producer = parent
         key = (p["episode_id"], p["t"], p["proposal_seed"])
         if key in proposal_ids:

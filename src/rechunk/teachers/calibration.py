@@ -43,8 +43,8 @@ def teacher_config(ds, cfg):
         calibration_cases=128,
     )
     result = {**defaults, **cfg}
-    if not (0 < result["B"] <= result["K"] < result["H"]) or result["L_f"] < 0:
-        raise ValueError("teacher requires 1 <= B <= K < H and L_f >= 0")
+    if not (0 < result["B"] <= result["H"] and 0 < result["K"] < result["H"]) or result["L_f"] < 0:
+        raise ValueError("teacher requires 1 <= B <= H and 1 <= K < H and L_f >= 0")
     if result["optimizer"] not in ("cem", "adam") or result["edit_radius"] < 0:
         raise ValueError("invalid teacher optimizer or radius")
     return result

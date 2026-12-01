@@ -1,0 +1,42 @@
+version: 1
+data_seed: 20261120
+H: 16
+K: 4
+L: 2
+L_f: 8
+M: 8
+families: [fm, dp]
+models: [neural]
+policy_width: 64
+policy_batch: 64
+wm_width: 256
+wm_batch: 256
+wm_lr: 0.0003
+policy_lr: 0.0003
+policy_ema: 0.995
+policy_weight_decay: 0.000001
+policy_clip_grad: 5.0
+synthetic_fraction: 0.25
+diffusion_steps: 100
+support_k: 5
+support_quantile: 0.99
+replay_quantile: 0.99
+replay_caps: {angle_rad: 0.02, velocity: 0.05, pusher_px: 10, block_px: 10, angle_deg: 5}
+min_reliable: 0.90
+min_coverage: 0.10
+min_improvement: 0.05
+ccil_sigma: 0.05
+ccil_sigma_panel: [0.02, 0.05, 0.10]
+ccil_history_radius: 0.5
+pusht_radius_panel: [10, 25, 50]
+teacher_device: cpu
+eval_device: cpu
+cpu_threads: 1
+pendulum_phases: [4, 8, 12]
+pendulum_biases: [-0.5, -0.25, 0, 0.25, 0.5]
+eval_phases: [4, 8, 12]
+eval_biases: [-0.5, -0.25, 0, 0.25, 0.5]
+pusht_magnitude: 10
+pulse_length: 4
+eval_seed_development: 81000
+eval_seed_final: 97000

@@ -36,8 +36,6 @@ def _artificial_chunk(ds, expert, K, seed, amplitude):
 
 
 def _configuration(ds, predictor, H, K, B, L_f, overrides):
-    # Production labels require B<=K. This diagnostic also illustrates longer
-    # correction windows by invoking the same objective and optimizer directly.
     for name, v in {"H": H, "K": K, "B": B, "L_f": L_f}.items():
         if isinstance(v, (bool, np.bool_)) or not isinstance(v, (int, np.integer)):
             raise ValueError(f"{name} must be an integer")

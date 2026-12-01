@@ -109,7 +109,7 @@ def evaluate_student(
         ):
             raise ValueError("held-out student target has incompatible conditioning shapes")
         B = len(correction)
-        if not (1 <= B <= K) or correction.shape != (B, 2):
+        if not (1 <= B <= H) or correction.shape != (B, 2):
             raise ValueError("invalid teacher correction shape")
         inputs = {"predicted_history": np.concatenate((hist, mask))}
         if actual_histories is not None and key in actual_histories:

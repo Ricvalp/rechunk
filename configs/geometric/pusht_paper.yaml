@@ -1,0 +1,36 @@
+inherits: defaults.yaml
+task: pusht
+study: paper
+scope: final
+seeds:
+- 17
+- 43
+- 89
+- 113
+- 157
+models:
+- neural
+families:
+- fm
+- dp
+wm_steps: 20000
+fm_steps: 40000
+dp_steps: 50000
+train_proposals: 8192
+screen_cases: 256
+audit_cases: 256
+geodesic_cases: 256
+mesh_intervals:
+- 8
+- 16
+- 32
+B_panel:
+- 4
+- 8
+- 12
+- 16
+edit_radius: 25
+matched_cases: 256
+eval_resets: 50
+eval_episode_limit: 40
+diagnostic_students: false

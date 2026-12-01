@@ -147,11 +147,13 @@ def load_labels(path, ds, cfg):
         key = "reference_target" if cfg["method"] == "R+E" else "target"
         target.append(ds.norm.action(np.asarray(row[key])))
     arrays = [np.array(items, np.float32) for items in (hist, cache, target)]
-    d = len(ds.norm.obs(ds.episode(rows[0]["episode_id"]).obs[0]))
+    ep = ds.episode(rows[0]["episode_id"])
+    d = len(ds.norm.obs(ep.obs[0]))
+    action_dim = ep.actions.shape[-1]
     shapes = (
-        (cfg["L"] * d + (cfg["L"] - 1) * 2 + 2 * cfg["L"] - 1,),
-        (cfg["H"] - cfg["K"], 2),
-        (cfg["H"], 2),
+        (cfg["L"] * d + (cfg["L"] - 1) * action_dim + 2 * cfg["L"] - 1,),
+        (cfg["H"] - cfg["K"], action_dim),
+        (cfg["H"], action_dim),
     )
     for arr, shape in zip(arrays, shapes):
         if arr.shape[1:] != shape or not np.isfinite(arr).all():
@@ -172,7 +174,7 @@ def make_batch(anchors, bank, labels, orig_idxs, synthetic_idxs, cfg):
     if len(synthetic_idxs):
         hist = np.concatenate((hist, labels["hist"][synthetic_idxs]))
         target = np.concatenate((target, labels["target"][synthetic_idxs]))
-    cache = np.zeros((len(hist), H, 2), np.float32)
+    cache = np.zeros((len(hist), H, target.shape[-1]), np.float32)
     mask = np.zeros((len(hist), H, 1), np.float32)
     if cfg["method"] in ("R", "R+C", "R+E"):
         cache[: len(orig_idxs), : H - K] = bank[orig_idxs]

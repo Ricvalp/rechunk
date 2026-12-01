@@ -1,0 +1,32 @@
+inherits: defaults.yaml
+task: pendulum_recovery
+study: geodesic
+scope: final
+seeds:
+- 17
+- 43
+- 89
+- 113
+- 157
+models:
+- neural
+families:
+- fm
+wm_steps: 20000
+fm_steps: 40000
+dp_steps: 50000
+train_proposals: 2400
+screen_cases: 256
+audit_cases: 256
+geodesic_cases: 256
+mesh_intervals:
+- 8
+- 16
+- 32
+B_panel:
+- 4
+edit_radius: 16
+matched_cases: 256
+eval_resets: 50
+eval_episode_limit: 40
+diagnostic_students: false

@@ -29,24 +29,26 @@ class Block(nn.Module):
 
 
 class TemporalUNet(nn.Module):
-    def __init__(self, history_dim, width):
+    def __init__(self, history_dim, width, action_dim=2, *, revision=True):
         super().__init__()
         d = width
+        self.revision = revision
         self.register_buffer("frequencies", torch.exp(torch.linspace(0, math.log(1000), 16)))
         self.condition = nn.Sequential(
             nn.Linear(history_dim + 32, 2 * d), nn.SiLU(), nn.Linear(2 * d, 2 * d)
         )
-        self.high = Block(5, d, 2 * d)
+        self.high = Block(2 * action_dim + 1 if revision else action_dim, d, 2 * d)
         self.middle = Block(d, 2 * d, 2 * d)
         self.low = Block(2 * d, 4 * d, 2 * d)
         self.up_middle = Block(6 * d, 2 * d, 2 * d)
         self.up_high = Block(3 * d, d, 2 * d)
-        self.out = nn.Conv1d(d, 2, 1)
+        self.out = nn.Conv1d(d, action_dim, 1)
 
     def forward(self, time, noisy, history, cache, mask):
         phase = time.reshape(-1, 1) * self.frequencies
         cond = self.condition(torch.cat((history, phase.sin(), phase.cos()), dim=1))
-        high = self.high(torch.cat((noisy, cache, mask), dim=-1).transpose(1, 2), cond)
+        inputs = torch.cat((noisy, cache, mask), dim=-1) if self.revision else noisy
+        high = self.high(inputs.transpose(1, 2), cond)
         middle = self.middle(F.avg_pool1d(high, 2, ceil_mode=True), cond)
         low = self.low(F.avg_pool1d(middle, 2, ceil_mode=True), cond)
         mid = self.up_middle(
@@ -68,11 +70,31 @@ def alpha_schedule(steps, device):
     return torch.cat((curve.new_ones(1), (1 - beta).cumprod(0))).float()
 
 
+def policy_family(cfg):
+    """The family determines the generative objective independently of the training dataset."""
+    if "family" in cfg:
+        family = cfg["family"]
+    else:
+        historical = {
+            "W0": "fm",
+            "F": "fm",
+            "R": "fm",
+            "F+C": "fm",
+            "R+C": "fm",
+            "R+E": "fm",
+            "DP": "dp",
+        }
+        family = historical.get(cfg.get("method"))
+    if family not in ("fm", "dp"):
+        raise ValueError(f"unknown policy family: {family!r}")
+    return family
+
+
 def train_loss(net, cfg, histories, cache, mask, target, rng):
     batch = len(histories)
     device = target.device
     noise = torch.randn(target.shape, device=device, generator=rng)
-    if cfg["method"] == "DP":
+    if policy_family(cfg) == "dp":
         steps = cfg["diffusion_steps"]
         t = torch.randint(1, steps + 1, (batch,), device=device, generator=rng)
         a = alpha_schedule(steps, device)[t, None, None]
@@ -82,7 +104,7 @@ def train_loss(net, cfg, histories, cache, mask, target, rng):
         velocity = a.sqrt() * noise - (1 - a).sqrt() * target
         return F.mse_loss(net(t.float() / steps, x, histories, cache, mask), velocity)
     t = torch.rand((batch,), device=device, generator=rng)
-    source = flow_source(noise, cache, mask, cfg["sigma_c"])
+    source = flow_source(noise, cache, mask, cfg["sigma_c"]) if cfg.get("revision", True) else noise
     current = torch.lerp(source, target, t[:, None, None])
     return F.mse_loss(net(t, current, histories, cache, mask), target - source)
 
@@ -93,7 +115,7 @@ def sample_normalized(net, cfg, history, cache, mask, noise, evaluations, *, tra
         raise ValueError("a sampler needs a positive integer number of network evaluations")
     evaluations = int(evaluations)
     time = noise.new_empty(len(history))
-    if cfg["method"] == "DP":
+    if policy_family(cfg) == "dp":
         steps = cfg["diffusion_steps"]
         if evaluations > steps:
             raise ValueError("DDIM evaluations exceed the number of training noise levels")
@@ -110,7 +132,7 @@ def sample_normalized(net, cfg, history, cache, mask, noise, evaluations, *, tra
             if trace is not None:
                 trace.append((prev / steps, x.detach().cpu().numpy().copy()))
         return x
-    x = flow_source(noise, cache, mask, cfg["sigma_c"])
+    x = flow_source(noise, cache, mask, cfg["sigma_c"]) if cfg.get("revision", True) else noise
     if trace is not None:
         trace.append((0.0, x.detach().cpu().numpy().copy()))
     for i in range(evaluations):
