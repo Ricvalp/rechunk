@@ -4,6 +4,7 @@ import hashlib
 import io
 import math
 import os
+from dataclasses import dataclass
 from pathlib import Path
 import tempfile
 import time
@@ -16,6 +17,16 @@ from .training import lineage
 
 class _PublicationGap(Exception):
     """selected.pt is durable before the matching validation curve becomes visible."""
+
+
+@dataclass
+class _Member:
+    index: int
+    receipt: dict
+    best: dict
+    checkpoint: Path
+    data: bytes
+    checksum: str
 
 
 def _verify_identity(record, ds, config):
@@ -72,18 +83,31 @@ def _member_best(run, i, ds, parent):
         receipt["selected_step"] != best["step"]
         or receipt["best_score"] != best["score"]
         or receipt["final_step"] != curve[-1]["step"]
-        or receipt["checkpoint_hash"] != file_hash(checkpoint)
     ):
-        raise ValueError(f"Completed member {i} disagrees with its validation curve or checksum")
-    return i, receipt, best, checkpoint
+        raise ValueError(f"Completed member {i} disagrees with its validation curve")
+    expected_hash = receipt["checkpoint_hash"] if status == "completed" else None
+    data, checksum, weights = _load_bytes(checkpoint, expected_hash)
+    _verify_identity(weights, ds, config)
+    if not isinstance(weights.get("model"), dict):
+        raise ValueError(f"Member {i} checkpoint lacks model weights")
+    if weights["step"] != best["step"]:
+        if status == "running":
+            raise _PublicationGap
+        raise ValueError(f"Member {i} checkpoint step differs from its validation curve")
+    return _Member(i, receipt, best, checkpoint, data, checksum)
 
 
-def _load_bytes(checkpoint):
+def _load_bytes(checkpoint, expected_hash=None):
     # One open of the source pins its inode across a concurrent os.replace by the trainer.
     data = checkpoint.read_bytes()
+    checksum = hashlib.sha256(data).hexdigest()
+    if expected_hash is not None and checksum != expected_hash:
+        raise ValueError(
+            f"Checkpoint differs from its completed training receipt checksum: {checkpoint}"
+        )
     return (
         data,
-        hashlib.sha256(data).hexdigest(),
+        checksum,
         torch.load(io.BytesIO(data), map_location="cpu", weights_only=True),
     )
 
@@ -127,57 +151,50 @@ def _resolve(run, ds, root):
             candidates.append(candidate)
     if not candidates:
         raise ValueError("No ensemble member has a saved validation checkpoint yet")
-    i, receipt, best, checkpoint = min(candidates, key=lambda item: (item[2]["score"], item[0]))
+    winner = min(candidates, key=lambda m: (m.best["score"], m.index))
 
     if parent["status"] == "completed":
-        if len(candidates) != 5 or any(r["status"] != "completed" for _, r, _, _ in candidates):
+        if len(candidates) != 5 or any(m.receipt["status"] != "completed" for m in candidates):
             raise ValueError("Completed ensemble lacks five completed bootstrap members")
         entries = [
-            {"path": str(p.relative_to(run)), "hash": r["checkpoint_hash"], "score": row["score"]}
-            for _, r, row, p in candidates
+            {
+                "path": str(m.checkpoint.relative_to(run)),
+                "hash": m.checksum,
+                "score": m.best["score"],
+            }
+            for m in candidates
         ]
         path = run / "selected.pt"
-        _, checksum, archive = _load_bytes(path)
+        _, _, archive = _load_bytes(path, parent["checkpoint_hash"])
         _verify_identity(archive, ds, config)
         if (
-            checksum != parent["checkpoint_hash"]
-            or i != parent["selected_member"]
-            or i != archive["selected"]
-            or parent["best_score"] != best["score"]
+            winner.index != parent["selected_member"]
+            or winner.index != archive["selected"]
+            or parent["best_score"] != winner.best["score"]
             or entries != parent["members"]
             or entries != archive["members"]
         ):
             raise ValueError("Completed ensemble selection or archive checksum is inconsistent")
         return path, None
 
-    data, checksum, weights = _load_bytes(checkpoint)
-    _verify_identity(weights, ds, receipt["config"])
-    if not isinstance(weights.get("model"), dict):
-        raise ValueError("Selected member checkpoint lacks model weights")
-    if receipt["status"] == "completed" and checksum != receipt["checkpoint_hash"]:
-        raise ValueError("Selected member differs from its completed checksum")
-    if weights["step"] != best["step"]:
-        if receipt["status"] == "running":
-            raise _PublicationGap
-        raise ValueError("Selected member checkpoint step differs from its validation curve")
     if read(parent_path) != parent:
         raise _PublicationGap
-    path = _publish(root, data, checksum)
-    member = receipt["config"]
+    path = _publish(root, winner.data, winner.checksum)
+    member = winner.receipt["config"]
     return path, {
         "path": os.path.relpath(path, root),
-        "checkpoint_hash": checksum,
+        "checkpoint_hash": winner.checksum,
         "family": member["family"],
         "seed": member["seed"],
         "L": member["L"],
-        "selected_update": best["step"],
+        "selected_update": winner.best["step"],
         "training_updates": None,
-        "selected_member": i,
-        "selection_score": best["score"],
+        "selected_member": winner.index,
+        "selection_score": winner.best["score"],
         "source_run": os.path.relpath(run, root),
-        "source_member": os.path.relpath(checkpoint.parent, root),
+        "source_member": os.path.relpath(winner.checkpoint.parent, root),
         "source_run_signature": parent["signature"],
-        "source_member_signature": receipt["signature"],
+        "source_member_signature": winner.receipt["signature"],
         "training_status": "in_progress",
         "point_forecast": "best available bootstrap member",
     }
