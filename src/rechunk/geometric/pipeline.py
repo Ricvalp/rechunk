@@ -17,6 +17,7 @@ from .policies import fit_policy, load_policy
 from .protocol import (
     STAGES,
     checked,
+    code_identity,
     footprint,
     freeze,
     once,
@@ -100,6 +101,13 @@ def panel(rows, family, kind, B, radius, method, split, sigma):
 
 
 def suite(run, out, data, p, seed, split, *, selection=None, count=None, evaluation=False):
+    with _panel_tracker(run, out, p, data, seed, split) as logger:
+        idx = _suite(run, out, data, p, seed, split, logger, selection, count, evaluation)
+        _panel_summary(logger, idx)
+        return idx
+
+
+def _suite(run, out, data, p, seed, split, logger, selection, count, evaluation):
     """Per-attempt atomic records. Identical accepted IDs feed the paired subsets."""
     c = p["config"]
     fit_idx = read(stagepath(run, seed, "fit") / "index.json")
@@ -223,6 +231,20 @@ def suite(run, out, data, p, seed, split, *, selection=None, count=None, evaluat
                     calibs.append(relative(run, cp))
 
                 def batch(method, radius, rows, sigma=None, init=None):
+                    title = f"{seed} {split} {fam}/{kind} {method} B={B} radius={radius}"
+                    if sigma is not None:
+                        title += f" sigma={sigma}"
+                    accepted = 0
+                    started = last_message = time.monotonic()
+                    print(f"{title} 0/{len(rows)} attempts", flush=True)
+                    logger.summary(
+                        {
+                            "current/panel": title,
+                            "current/processed": 0,
+                            "current/total": len(rows),
+                            "current/accepted": 0,
+                        }
+                    )
                     counts = []
                     cohort = {}
                     bank_ref = banks[-1]
@@ -310,8 +332,22 @@ def suite(run, out, data, p, seed, split, *, selection=None, count=None, evaluat
                                 )
                             }
                         )
+                        accepted += int(result["accepted"])
+                        elapsed = time.monotonic() - started
+                        if len(counts) == len(rows) or time.monotonic() - last_message >= 15:
+                            eta = elapsed * (len(rows) - len(counts)) / len(counts)
+                            print(
+                                f"{title} {len(counts)}/{len(rows)} attempts, "
+                                f"{accepted} accepted, elapsed {elapsed:.0f}s, ETA {eta:.0f}s",
+                                flush=True,
+                            )
+                            logger.summary(
+                                {"current/processed": len(counts), "current/accepted": accepted}
+                            )
+                            last_message = time.monotonic()
                     result = panel(counts, fam, kind, B, radius, method, split, sigma)
                     panels.append(result)
+                    _log_panel(logger, len(panels), result)
                     return cohort, result
 
                 radius = c["edit_radius"]
@@ -542,6 +578,119 @@ def evaluate(run, out, data, p, seed):
     )
 
 
+def _log_stage_result(run, out, p, data, stage, seed, *, backfill):
+    """Report only measurements belonging to this plan and completed stage."""
+    from .models import log_saved_model
+    from .policy_logging import log_saved_evaluation, log_saved_policy
+
+    idx = read(out / "index.json")
+    if stage == "fit" and backfill and not p["parent"]:
+        for entry in idx["models"]:
+            log_saved_model(data, verified_entry(run, entry))
+        for entry in idx["proposers"]:
+            log_saved_policy(verified_entry(run, entry).parent, data=data)
+    if stage == "students" and backfill:
+        for entry in idx["conditions"]:
+            if entry["status"] == "completed" and not entry.get("reused_proposer"):
+                checkpoint = Path(entry["checkpoint"])
+                if file_hash(checkpoint) != entry["checkpoint_hash"]:
+                    raise ValueError(f"Changed student checkpoint {checkpoint}")
+                log_saved_policy(checkpoint.parent, data=data)
+    if stage == "evaluate":
+        log_saved_evaluation(out)
+    if backfill:
+        if stage in ("screen", "labels"):
+            _replay_panels(run, out, p, data, seed, idx)
+        heldout = out / "heldout_teachers"
+        if stage == "evaluate" and (heldout / "index.json").exists():
+            _replay_panels(run, heldout, p, data, seed, read(heldout / "index.json"))
+
+
+def _panel_tracker(run, out, p, data, seed, split):
+    from .tracking import track_fit
+
+    stage = out.name
+    fit = checked(stagepath(run, seed, "fit") / "receipt.json")["checksum"]
+    return track_fit(
+        out,
+        job_type=f"teacher-{stage}",
+        name=f"{data.task}-{stage}-s{seed}",
+        config=dict(task=data.task, seed=seed, split=split, data_ids=data.ids),
+        total=None,
+        signature=digest([p["checksum"], fit, stage, split]),
+        step_metric="panel_index",
+    )
+
+
+def _log_panel(logger, index, row):
+    keys = (
+        "family",
+        "method",
+        "model_kind",
+        "B",
+        "radius",
+        "ccil_sigma",
+        "count",
+        "accepted",
+        "reliable",
+        "coverage",
+        "reliable_fraction",
+    )
+    metrics = {f"panel/{k}": row[k] for k in keys if row.get(k) is not None}
+    for key in ("primary_counts", "overlapping_reasons"):
+        metrics.update({f"{key}/{k}": v for k, v in row[key].items()})
+    logger.log(index, metrics)
+
+
+def _panel_summary(logger, idx):
+    logger.summary(
+        {
+            "panels": len(idx["panels"]),
+            "attempts": len(idx["attempt_files"]),
+            **{
+                f"conditions/{k}": v
+                for k, v in Counter(r["status"] for r in idx["conditions"]).items()
+            },
+        }
+    )
+
+
+def _replay_panels(run, out, p, data, seed, idx):
+    with _panel_tracker(run, out, p, data, seed, idx["split"]) as logger:
+        for i, row in enumerate(idx["panels"], 1):
+            _log_panel(logger, i, row)
+        _panel_summary(logger, idx)
+
+
+def log_results(run, through):
+    """Publish recorded measurements without running an incomplete scientific stage."""
+    p = verify_plan(run)
+    c = p["config"]
+    torch.set_num_threads(c["cpu_threads"])
+    data = Data.open(c["task"], p["root"])
+    if data.ids != p["data_ids"]:
+        raise ValueError("Data differ from the planned inputs")
+    with (run / "run.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        for seed in c["seeds"]:
+            parents = {"plan": p["checksum"]}
+            for stage in STAGES[: STAGES.index(through) + 1]:
+                out = stagepath(run, seed, stage)
+                if not (out / "receipt.json").is_file():
+                    print(f"{seed} {stage} pending; recorded results end here", flush=True)
+                    break
+                if stage == "labels":
+                    sel = (
+                        checked(run / "selection.json")
+                        if c["scope"] == "development"
+                        else p["selection"]["record"]
+                    )
+                    parents["selection"] = sel["checksum"]
+                record = receipt(out, parents)
+                _log_stage_result(run, out, p, data, stage, seed, backfill=True)
+                parents[stage] = record["checksum"]
+
+
 def run_graph(run, through, resume):
     p = verify_plan(run)
     c = p["config"]
@@ -549,6 +698,7 @@ def run_graph(run, through, resume):
     data = Data.open(c["task"], p["root"])
     if data.ids != p["data_ids"]:
         raise ValueError("Changed original data")
+    implementation = code_identity()
     with (run / "run.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         for stage in STAGES[: STAGES.index(through) + 1]:
@@ -610,6 +760,7 @@ def run_graph(run, through, resume):
                         signed(
                             dict(
                                 parents=parents,
+                                implementation_hash=implementation,
                                 files=footprint(out),
                                 wall_seconds=time.monotonic() - start,
                                 stage=stage,
@@ -631,5 +782,6 @@ def run_graph(run, through, resume):
                     )
                     raise
                 write_json(event, dict(status="completed"))
+                _log_stage_result(run, out, p, data, stage, seed, backfill=False)
         if through == "screen" and c["scope"] == "development":
             print("Selection available via select", flush=True)

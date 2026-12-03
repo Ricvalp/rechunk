@@ -211,6 +211,7 @@ def main():
         "plan",
         "run",
         "select",
+        "log-results",
         "status",
         "report",
         "validate-artifacts",
@@ -230,6 +231,17 @@ def main():
         if name == "run":
             subp.add_argument("--through", choices=STAGES, required=True)
             subp.add_argument("--resume", action="store_true")
+        if name == "log-results":
+            subp.add_argument("--through", choices=STAGES[:-1], default="evaluate")
+        if name in ("run", "log-results"):
+            subp.add_argument("--wandb-mode", choices=("online", "offline", "disabled"))
+            subp.add_argument("--wandb-project", help="Defaults to rechunk-geometric-corrections")
+            subp.add_argument("--wandb-entity")
+            subp.add_argument(
+                "--log-every",
+                type=int,
+                help="Training progress interval in optimizer updates (default 50)",
+            )
         if name == "report":
             subp.add_argument("--rebuild", action="store_true")
     args = parser.parse_args()
@@ -259,10 +271,26 @@ def main():
             )
         }
         result["run_dir"] = str(run)
-    elif args.cmd == "run":
-        from .pipeline import run_graph
+    elif args.cmd in ("run", "log-results"):
+        from .pipeline import log_results, run_graph
+        from .tracking import tracking_options
 
-        run_graph(run, args.through, args.resume)
+        study = checked(run / "plan.json")["config"]["study"]
+        mode = (
+            args.wandb_mode
+            or os.environ.get("WANDB_MODE")
+            or ("disabled" if study == "smoke" else "online")
+        )
+        with tracking_options(
+            mode=mode,
+            project=args.wandb_project,
+            entity=args.wandb_entity,
+            log_every=args.log_every,
+        ):
+            if args.cmd == "run":
+                run_graph(run, args.through, args.resume)
+            else:
+                log_results(run, args.through)
         return
     elif args.cmd == "select":
         sel = freeze(run)
@@ -305,6 +333,12 @@ def main():
                         Counter(r["status"] for r in read(d / "index.json")["conditions"])
                     )
             result["seeds"][seed] = rows
+        result["tracking"] = [
+            {k: info[k] for k in ("name", "status", "mode", "project", "url") if k in info}
+            for path in sorted((run / "telemetry").rglob("run.json"))
+            for info in [read(path)]
+            if "job_type" in info
+        ]
         result["report"] = (
             str(run / "report/index.html") if (run / "report/index.html").exists() else "pending"
         )

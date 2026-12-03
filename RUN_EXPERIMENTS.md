@@ -4,7 +4,7 @@ Run the commands below from the repository root in Bash. The two CPU smoke profi
 
 ## Environment and original data
 
-The lock targets Linux x86-64 and Python 3.11. The CLI accepts `cpu` and `cuda` for model and policy fitting. Set `RECHUNK_TRAIN_DEVICE=cpu` before the setup block to run the larger profiles on CPU. The committed profiles perform teacher differentiation, numerical solving and physical evaluation on CPU. Everything is stored locally. Headless rendering uses SDL and the locked FFmpeg package.
+The lock targets Linux x86-64 and Python 3.11. The CLI accepts `cpu` and `cuda` for model and policy fitting. Set `RECHUNK_TRAIN_DEVICE=cpu` before the setup block to run the larger profiles on CPU. The committed profiles perform teacher differentiation, numerical solving and physical evaluation on CPU. The scientific artifacts are stored locally. Pilot and paper runs also stream metrics and validation media to W&B. Headless rendering uses SDL and the locked FFmpeg package.
 
 ```bash
 export RECHUNK_GEOMETRIC_ROOT="${RECHUNK_GEOMETRIC_ROOT:-$PWD/artifacts/geometric}"
@@ -25,6 +25,25 @@ geo prepare --task pusht --root "$RECHUNK_GEOMETRIC_ROOT"
 ```
 
 `doctor` reports CUDA availability, prepared data manifests, and an MP4 encode/decode check. A fresh root shows missing manifests until `prepare` runs. Pendulum preparation creates paired demonstrations for 45 initial angles and splits whole initial-angle groups. Push-T preparation uses the pinned 206-episode release and checks the archive hash. It reuses an existing prepared dataset when available and can otherwise fetch the archive. To use a prepared dataset elsewhere, set `RECHUNK_ORIGINAL_ROOT` to the directory containing `original_data/pusht/dataset.json` before preparing Push-T. Keep this data accessible for the lifetime of the run. [Dataset preparation](src/rechunk/geometric/data.py) · [Push-T provenance](configs/data/pusht.yaml)
+
+## Training progress and W&B
+
+Pilot, paper and model-diagnostic commands stream to the **rechunk-geometric-corrections** project by default. Each planned run directory is a W&B group. Each world model, demonstration policy and trained augmented policy gets its own run. The terminal prints the optimizer update, budget, percentage, elapsed time, ETA and current losses. The default interval is 50 updates, with additional measurements at validation and completion. Teacher screening and labeling show progress within each panel, update a current-panel summary and record acceptance, replay reliability and rejection counts with denominators. Physical evaluation publishes results on completion with separate matched-history and closed-loop metrics, including exposure and recovery counts.
+
+Run these from the repository root for the existing pendulum pilot. The first command verifies the saved fit receipt and publishes the original training histories and selected-checkpoint diagnostics. It reuses the same W&B run IDs on replay. The second runs the validation teacher screen, reusing the completed fits. `status` includes the individual run URLs. [W&B project](https://wandb.ai/ricvalp/rechunk-geometric-corrections) · [Pendulum dataset and trajectory figure](PENDULUM_DEMONSTRATIONS.md)
+
+```bash
+pendulum_run="$PWD/artifacts/geometric/runs/pendulum_pilot"
+uv run --locked python -m rechunk.geometric log-results --run-dir "$pendulum_run" --through fit --wandb-mode online
+uv run --locked python -m rechunk.geometric run --run-dir "$pendulum_run" --through screen --resume --wandb-mode online
+uv run --locked python -m rechunk.geometric status --run-dir "$pendulum_run"
+```
+
+For future fits, the neural world-model chart records training and original-validation prediction MSE, with one-step and four-step components. The selection objective is the equally weighted average of those two errors. The pilot measures it every 250 updates and selects the earliest minimum. Forecasts use recorded validation commands in open loop. W&B receives predicted-versus-recorded GIFs at bounded intervals and for the selected checkpoint, per-horizon mean and 95th-percentile native errors, and available derivative diagnostics. Analytic oracle initialization and the structured least-squares fit each report zero optimizer updates.
+
+New FM and diffusion fits log their respective stochastic training objective, fixed-window EMA validation objective (first update, every 250, and final), gradient norm before clipping, learning rate, EMA decay, data presentation counts and augmentation usage. The validation probe uses its own repeatable window and noise draws from original validation episodes. Policy evaluation uses the prescribed final EMA. For the seed-17 pilot fit collected before logging was added, W&B has the 20 archived world-model loss pairs and 11 archived training losses per policy. The selected model's GIF and the selected policies' CPU validation measurements can be regenerated from checkpoints. The `validation/selected_ema_loss_cpu` summary records that separate post-training measurement.
+
+Use `--log-every 10` to print and stream training metrics every ten updates. Use `--wandb-project NAME` or `RECHUNK_GEOMETRIC_WANDB_PROJECT` to choose a project before a run's first upload. Set `--wandb-entity ENTITY` if needed. The smoke CLI defaults to local-only metrics. `--wandb-mode offline` additionally records W&B media and SDK segments without a network connection. `--wandb-mode disabled` keeps console progress and local scalar history. The CLI honors `WANDB_MODE` when the flag is omitted. Each job's identity, URL, SDK session directories, SQLite metric history and selected summary live under `<run>/telemetry/seeds/<seed>/`. This directory is separate from signed checkpoints and stage receipts. To publish an offline or interrupted run's **completed scientific stages**, rerun `log-results --wandb-mode online` with that run directory and desired stage. An individual unfinished offline job's latest SDK segment can also be synced with `uv run --locked wandb sync /path/to/offline-run-...` using the last offline segment directory recorded in its `run.json`.
 
 ## Canonical reduced verification
 

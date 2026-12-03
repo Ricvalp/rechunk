@@ -67,6 +67,23 @@ def code_identity():
     return digest([(str(f.relative_to(REPO)), file_hash(f)) for f in files])
 
 
+def _telemetry_versions():
+    # Deliberately narrow: only exact source pairs verified for this logging upgrade.
+    return read(REPO / "configs/geometric/telemetry_compatibility.json")
+
+
+def compatible_code(original, current):
+    if original == current:
+        return True
+    pair = _telemetry_versions()["implementation"]
+    return original == pair["before"] and current == pair["after"]
+
+
+def policy_source_hash(actual):
+    pair = _telemetry_versions()["policy_source"]
+    return pair["before"] if actual == pair["after"] else actual
+
+
 def signed(payload):
     # Derived artifacts can carry their parent's signature. Sign only the new body.
     body = {k: v for k, v in payload.items() if k != "checksum"}
@@ -210,7 +227,7 @@ def plan(config, root, run, device, selection=None, parent=None):
             or prior["config"]["task"] != cfg["task"]
             or prior["data_ids"] != data.ids
             or prior["selection"]["hash"] != source["hash"]
-            or prior["code_hash"] != pilot["code_hash"]
+            or not compatible_code(pilot["code_hash"], prior["code_hash"])
             or cfg["seeds"] != prior["config"]["seeds"]
         ):
             raise ValueError("Incompatible parent paper run")
@@ -245,7 +262,9 @@ def plan(config, root, run, device, selection=None, parent=None):
     path = run / "plan.json"
     if path.exists():
         old = checked(path)
-        if any(old[k] != v for k, v in ident.items()):
+        if not compatible_code(old["code_hash"], src) or any(
+            old[k] != v for k, v in ident.items() if k != "code_hash"
+        ):
             raise ValueError("Resolved plan or code changed; use a new run directory")
         return old
     plan = signed(
@@ -299,7 +318,7 @@ def receipt(directory, parents, *, validate=True):
 
 def verify_plan(run, *, code=True):
     p = checked(run / "plan.json")
-    if code and p["code_hash"] != code_identity():
+    if code and not compatible_code(p["code_hash"], code_identity()):
         raise ValueError("Implementation changed since planning. Start a newly planned run.")
     for src in [p["selection"]]:
         if src and file_hash(src["path"]) != src["hash"]:

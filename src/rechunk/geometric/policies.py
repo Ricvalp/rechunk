@@ -18,6 +18,8 @@ from rechunk.policies.network import TemporalUNet, sample_normalized, train_loss
 from rechunk.policies.records import NoAcceptedLabels
 from rechunk.policies.sampling import model_digest
 from rechunk.policies.training import torch_save
+from .policy_logging import policy_summary, policy_tracker
+from .protocol import policy_source_hash
 
 
 def _seed(seed, family, role):
@@ -64,9 +66,11 @@ def _settings(data, family, cfg):
     return c
 
 
-def _source(data, c):
+def _source(data, c, split="train"):
+    if split not in ("train", "validation"):
+        raise ValueError(f"Unknown policy fitting split {split!r}")
     histories, targets, weights, ids = [], [], [], []
-    eps = list(data.split["train"])
+    eps = list(data.split[split])
     for eid in eps:
         ep = data.episode(int(eid))
         starts = list(range(0 if c["use_mask"] else c["K"], len(ep.actions) - c["H"] + 1, c["K"]))
@@ -91,6 +95,29 @@ def _source(data, c):
         weights / weights.sum(),
         ids,
     )
+
+
+def _validation_probe(data, c, seed, device):
+    # Fixed original-validation windows and a dedicated velocity/noise stream
+    # keep the stochastic objective comparable over updates and paired students.
+    h, y, weights, _ = _source(data, c, "validation")
+    rng = np.random.default_rng(_seed(seed, c["family"], "validation_windows"))
+    rows = rng.choice(len(h), size=min(128, len(h)), p=weights, replace=True)
+    return (
+        torch.as_tensor(h[rows], device=device),
+        torch.as_tensor(y[rows], device=device),
+        _seed(seed, c["family"], "validation_loss"),
+    )
+
+
+@torch.inference_mode()
+def _validation_loss(ema, c, probe):
+    histories, targets, seed = probe
+    generator = torch.Generator(device=histories.device).manual_seed(seed)
+    total = 0.0
+    for h, y in zip(histories.split(64), targets.split(64), strict=True):
+        total += len(h) * float(train_loss(ema, c, h, None, None, y, generator).item())
+    return total / len(histories)
 
 
 def _labels(data, c, rows):
@@ -245,7 +272,7 @@ def fit_policy(data, family, config, seed, out, device, *, labels=None, stop_aft
     label_source = synth[2] if synth is not None else None
     code = digest(
         [
-            file_hash(Path(__file__)),
+            policy_source_hash(file_hash(Path(__file__))),
             file_hash(Path(__file__).parents[1] / "policies" / "network.py"),
         ]
     )
@@ -359,72 +386,105 @@ def fit_policy(data, family, config, seed, out, device, *, labels=None, stop_aft
         )
         write_json(manifest, s)
 
-    pending = []
-    handlers = {}
-    if threading.current_thread() is threading.main_thread():
-        for sig in (signal.SIGTERM, signal.SIGUSR1, signal.SIGINT):
-            handlers[sig] = signal.signal(sig, lambda s, _frame: pending.append(s))
-    try:
-        if not ckpt.exists():
-            save()
-        while step < c["steps"]:
-            n = (
-                int((step + 1) * c["batch"] * c["fraction"]) - int(counts.sum())
-                if synth is not None
-                else 0
-            )
-            # Reserve all original slots so paired augmented/demo fits draw the
-            # same possible original rows at each optimizer step.
-            ix = orig_rng.choice(len(prob), size=c["batch"], p=prob)[: c["batch"] - n]
-            iy = label_rng.integers(len(counts), size=n) if n else np.empty(0, np.int64)
-            h, y = orig_h[ix], orig_y[ix]
-            if n:
-                h = np.concatenate([h, synth[0][iy]])
-                y = np.concatenate([y, synth[1][iy]])
-            h = torch.as_tensor(h, device=device)
-            y = torch.as_tensor(y, device=device)
-            loss = train_loss(net, c, h, None, None, y, noise_rng)
-            if not torch.isfinite(loss):
-                raise FloatingPointError("nonfinite policy loss")
-            opt.zero_grad(set_to_none=True)
-            loss.backward()
-            torch.nn.utils.clip_grad_norm_(
-                net.parameters(), c["clip_grad"], error_if_nonfinite=True
-            )
-            opt.step()
-            with torch.no_grad():
-                decay = min(c["ema_decay"], step / (step + 1))
-                torch._foreach_lerp_(list(ema.parameters()), list(net.parameters()), 1 - decay)
-            step += 1
-            np.add.at(counts, iy, 1)
-            order = hashlib.sha256(
-                bytes.fromhex(order) + ix.astype("<i8").tobytes() + iy.astype("<i8").tobytes()
-            ).hexdigest()
-            if step == 1 or step % c["checkpoint_every"] == 0 or step == c["steps"]:
-                loss_curve.append({"step": step, "loss": float(loss.detach().cpu())})
-            if (
-                step % c["checkpoint_every"] == 0
-                or step == c["steps"]
-                or pending
-                or stop_after == step
-            ):
+    with policy_tracker(
+        out,
+        settings=c,
+        task=data.task,
+        seed=seed,
+        data_ids=data.ids,
+        label_source=label_source,
+        signature=signature,
+    ) as tracker:
+        # A partial fit created before telemetry still contains sparse, observed
+        # batch losses. Publish them before newly observed updates on resume.
+        for point in loss_curve:
+            tracker.log(point["step"], {"train/loss": point["loss"]})
+        validation = _validation_probe(data, c, seed, device)
+        pending = []
+        handlers = {}
+        if threading.current_thread() is threading.main_thread():
+            for sig in (signal.SIGTERM, signal.SIGUSR1, signal.SIGINT):
+                handlers[sig] = signal.signal(sig, lambda s, _frame: pending.append(s))
+        try:
+            if not ckpt.exists():
                 save()
-            if pending:
-                raise SystemExit(75)
-            if stop_after == step and step < c["steps"]:
-                return ckpt
-    finally:
-        for sig, original in handlers.items():
-            signal.signal(sig, original)
-    torch_save(
-        path,
-        dict(
-            signature=signature,
-            data_ids=data.ids,
-            settings=c,
-            label_source=label_source,
-            ema=ema.state_dict(),
-        ),
-    )
-    write_json(manifest, {**summary("completed"), "sha256": file_hash(path)})
-    return path
+            while step < c["steps"]:
+                n = (
+                    int((step + 1) * c["batch"] * c["fraction"]) - int(counts.sum())
+                    if synth is not None
+                    else 0
+                )
+                # Reserve all original slots so paired augmented/demo fits draw the
+                # same possible original rows at each optimizer step.
+                ix = orig_rng.choice(len(prob), size=c["batch"], p=prob)[: c["batch"] - n]
+                iy = label_rng.integers(len(counts), size=n) if n else np.empty(0, np.int64)
+                h, y = orig_h[ix], orig_y[ix]
+                if n:
+                    h = np.concatenate([h, synth[0][iy]])
+                    y = np.concatenate([y, synth[1][iy]])
+                h = torch.as_tensor(h, device=device)
+                y = torch.as_tensor(y, device=device)
+                loss = train_loss(net, c, h, None, None, y, noise_rng)
+                if not torch.isfinite(loss):
+                    raise FloatingPointError("nonfinite policy loss")
+                opt.zero_grad(set_to_none=True)
+                loss.backward()
+                preclip_grad_norm = torch.nn.utils.clip_grad_norm_(
+                    net.parameters(), c["clip_grad"], error_if_nonfinite=True
+                )
+                opt.step()
+                with torch.no_grad():
+                    decay = min(c["ema_decay"], step / (step + 1))
+                    torch._foreach_lerp_(list(ema.parameters()), list(net.parameters()), 1 - decay)
+                step += 1
+                np.add.at(counts, iy, 1)
+                order = hashlib.sha256(
+                    bytes.fromhex(order) + ix.astype("<i8").tobytes() + iy.astype("<i8").tobytes()
+                ).hexdigest()
+                validate = step in (1, c["steps"]) or step % 250 == 0
+                if tracker.due(step) or validate:
+                    metrics = {
+                        "train/loss": float(loss.detach().item()),
+                        "optimizer/preclip_gradient_norm": float(preclip_grad_norm.item()),
+                        "optimizer/learning_rate": opt.param_groups[0]["lr"],
+                        "optimizer/ema_decay": decay,
+                        "train/original_presentations": int(step * c["batch"] - counts.sum()),
+                        "train/synthetic_presentations": int(counts.sum()),
+                        "train/distinct_labels_seen": int(np.count_nonzero(counts)),
+                    }
+                    if validate:
+                        metrics["validation/ema_loss"] = _validation_loss(ema, c, validation)
+                        metrics["validation/examples"] = len(validation[0])
+                    tracker.log(step, metrics)
+                if step == 1 or step % c["checkpoint_every"] == 0 or step == c["steps"]:
+                    loss_curve.append({"step": step, "loss": float(loss.detach().cpu())})
+                if (
+                    step % c["checkpoint_every"] == 0
+                    or step == c["steps"]
+                    or pending
+                    or stop_after == step
+                ):
+                    save()
+                if pending:
+                    tracker.status("interrupted")
+                    raise SystemExit(75)
+                if stop_after == step and step < c["steps"]:
+                    tracker.status("interrupted")
+                    return ckpt
+        finally:
+            for sig, original in handlers.items():
+                signal.signal(sig, original)
+        torch_save(
+            path,
+            dict(
+                signature=signature,
+                data_ids=data.ids,
+                settings=c,
+                label_source=label_source,
+                ema=ema.state_dict(),
+            ),
+        )
+        complete = {**summary("completed"), "sha256": file_hash(path)}
+        write_json(manifest, complete)
+        tracker.summary(policy_summary(complete))
+        return path

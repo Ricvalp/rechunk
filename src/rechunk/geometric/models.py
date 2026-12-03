@@ -13,6 +13,7 @@ from rechunk.artifacts import digest, file_hash, read, write_json
 from rechunk.models.dynamics import rotate_pair, tower
 
 from .data import Data, pendulum_step
+from .tracking import track_fit
 
 
 class HistoryMap(nn.Module):
@@ -97,17 +98,113 @@ def _on_device(pool, device, dtype):
     return tuple(x.to(device=device, dtype=dtype) for x in pool[:3])
 
 
-def _validation_loss(model, pools):
+def _validation_mses(model, pools):
     with torch.no_grad():
-        return sum(
-            0.5
-            * sum(
+        return [
+            sum(
                 _mse(model, *part).item() * len(part[0])
                 for part in zip(*(x.split(512) for x in pool), strict=True)
             )
             / len(pool[0])
             for pool in pools
+        ]
+
+
+def _replay_curve(log, curve):
+    best, best_at = float("inf"), None
+    for row in curve:
+        values = {"train/loss": row["loss"], "validation/loss": row["validation"]}
+        for key in (
+            "train/one_step_mse",
+            "train/four_step_mse",
+            "validation/one_step_mse",
+            "validation/four_step_mse",
+        ):
+            if key in row:
+                values[key] = row[key]
+        if row["validation"] is not None and row["validation"] < best:
+            best, best_at = row["validation"], row["step"]
+        if best_at is not None:
+            values.update({"selection/validation_loss": best, "selection/update": best_at})
+        log.log(row["step"], values)
+
+
+def _tracker(out, settings, signature):
+    return track_fit(
+        out,
+        job_type="world-model",
+        name=f"{settings['task']}-{settings['kind']}-s{settings['seed']}",
+        config=settings,
+        total=settings["steps"],
+        signature=signature,
+    )
+
+
+def _forecast_media(log, data, model, step, horizon, tag, checkpoint_hash=None):
+    if not log.wandb_enabled:
+        return {}
+    from .forecast_media import render_validation_forecast
+
+    path = render_validation_forecast(
+        data,
+        model,
+        log.directory / "media" / f"{tag}-{step:06}.gif",
+        horizon=horizon,
+        step=step,
+        checkpoint_hash=checkpoint_hash,
+    )
+    return {f"forecast/{tag}": path}
+
+
+def _log_selected(log, data, model, record, diagnostics):
+    summary = {
+        "fit/optimizer_updates": record["steps"],
+        "fit/model_source": record["model_source"],
+        "checkpoint/sha256": record["checkpoint_hash"],
+        "data/training_episodes": len(record["training_episode_ids"]),
+        "data/validation_episodes": len(record["validation_episode_ids"]),
+        "jacobian/status": diagnostics["action_jacobian"]["status"],
+    }
+    if "selected_update" in record:
+        summary.update(
+            {
+                "selection/update": record["selected_update"],
+                "selection/validation_loss": record["best_validation_loss"],
+            }
         )
+    for row in diagnostics["forecasts"]:
+        summary[f"forecast/h{row['horizon']}/windows"] = row["windows"]
+        for stat in ("mean", "p95"):
+            for name, val in row[stat].items():
+                summary[f"forecast/{stat}/h{row['horizon']}/{name}"] = val
+    for horizon in (1, 4):
+        rows = [
+            r["frobenius_error"]
+            for r in diagnostics["action_jacobian"].get("rows", [])
+            if r["horizon"] == horizon and r["frobenius_error"] is not None
+        ]
+        if rows:
+            summary[f"jacobian/h{horizon}/mean_frobenius_error"] = float(np.mean(rows))
+    design = record.get("design")
+    if design is not None:
+        summary["structured/design_rank"] = design["rank"]
+        summary["structured/train_transitions"] = design["train_transitions"]
+        if "velocity_mse" in design:
+            summary["structured/train_velocity_mse"] = design["velocity_mse"]
+        for col, val in zip(design["columns"], design["coefficients"], strict=True):
+            summary[f"structured/coefficient/{col}"] = float(val)
+        for i, val in enumerate(design["singular_values"]):
+            summary[f"structured/design_singular_value_{i + 1}"] = float(val)
+    media = _forecast_media(
+        log,
+        data,
+        model,
+        record.get("selected_update", 0),
+        max(record["horizon_panel"]),
+        "selected_validation",
+        record["checkpoint_hash"],
+    )
+    log.summary(summary, media=media)
 
 
 def _atomic_torch(path, value):
@@ -150,6 +247,7 @@ def _structured(data, model):
         singular_values=spectra,
         rank=int(rank),
         coefficients=coeff,
+        velocity_mse=float(np.mean((x @ coeff - y) ** 2)),
         train_transitions=len(y),
         response="omega_next from measured angle differences",
         known_dt=data.spec.dt,
@@ -195,7 +293,7 @@ def _settings(data, kind, config, seed):
     return effective
 
 
-def _fit_network(model, pools, validation, settings, signature, device, out, stop_after):
+def _fit_network(data, model, pools, validation, settings, signature, device, out, stop_after, log):
     steps, period = settings["steps"], settings["validate_every"]
     model.to(device=device, dtype=torch.float32)
     train = [_on_device(p, "cpu", torch.float32) for p in pools]
@@ -218,25 +316,67 @@ def _fit_network(model, pools, validation, settings, signature, device, out, sto
         start, best, best_at, curve, elapsed, best_weights = [
             saved[k] for k in ("step", "best_score", "best_step", "curve", "elapsed", "best_model")
         ]
+        _replay_curve(log, curve)
     until = min(stop_after if stop_after is not None else steps, steps)
+    media_every = period * max(1, (steps + 4 * period - 1) // (4 * period))
     then = time.monotonic()
     for step in range(start + 1, until + 1):
         model.train()
         opt.zero_grad(set_to_none=True)
+        component_mses = []
         loss = 0.0
         for rng, pool in zip(streams, train, strict=True):
             indices = torch.randint(len(pool[0]), (settings["batch"],), generator=rng)
-            loss += 0.5 * _mse(model, *(x[indices].to(device) for x in pool))
+            mse = _mse(model, *(x[indices].to(device) for x in pool))
+            component_mses.append(mse.detach())
+            loss += 0.5 * mse
         if not torch.isfinite(loss):
             raise FloatingPointError(f"nonfinite world-model loss at {step}")
         loss.backward()
         opt.step()
-        if step % period == 0 or step == steps:
-            model.eval()
-            score = _validation_loss(model, val)
-            curve.append(dict(step=step, loss=loss.item(), validation=score))
-            if np.isfinite(score) and score < best:
-                best, best_at, best_weights = score, step, _weights(model)
+        validate = step % period == 0 or step == steps
+        if log.due(step) or validate or step == until:
+            one, four = (v.item() for v in component_mses)
+            values = {
+                "train/loss": loss.item(),
+                "train/one_step_mse": one,
+                "train/four_step_mse": four,
+                "optimizer/learning_rate": opt.param_groups[0]["lr"],
+            }
+            media = {}
+            if validate:
+                model.eval()
+                val_one, val_four = _validation_mses(model, val)
+                score = 0.5 * val_one + 0.5 * val_four
+                curve.append(
+                    dict(
+                        step=step,
+                        loss=values["train/loss"],
+                        validation=score,
+                        **{
+                            "train/one_step_mse": one,
+                            "train/four_step_mse": four,
+                            "validation/one_step_mse": val_one,
+                            "validation/four_step_mse": val_four,
+                        },
+                    )
+                )
+                if np.isfinite(score) and score < best:
+                    best, best_at, best_weights = score, step, _weights(model)
+                values.update(
+                    {
+                        "validation/loss": score,
+                        "validation/one_step_mse": val_one,
+                        "validation/four_step_mse": val_four,
+                        "selection/validation_loss": best,
+                        "selection/update": best_at,
+                    }
+                )
+                if step == period or step % media_every == 0 or step == steps:
+                    media = _forecast_media(
+                        log, data, model, step, max(settings["horizon_panel"]), "validation"
+                    )
+            log.log(step, values, media=media)
         if step % period == 0 or step == until:
             _atomic_torch(
                 last,
@@ -392,33 +532,37 @@ def fit_model(data, kind, config, seed, out, device="cpu", *, stop_after=None):
         ):
             raise ValueError("completed world model inputs, settings or outputs changed")
         return checkpoint
-    with torch.random.fork_rng(devices=[]):
-        torch.random.default_generator.manual_seed(
-            int(np.random.SeedSequence([seed, 17071]).generate_state(1)[0])
-        )
-        model = HistoryMap(data, kind, settings["width"])
-    train = [_windows(data, "train", j) for j in (1, 4)]
-    val = [_windows(data, "validation", j) for j in (1, 4)]
-    fit = {}
-    if kind == "neural":
-        fit = _fit_network(model, train, val, settings, signature, device, out, stop_after)
-        if fit is None:
-            return out / "last.pt"
-    elif kind == "structured":
-        fit["design"] = _structured(data, model)
-    pools = {
-        split: {
-            str(j): dict(count=len(p[-1]), source_hash=digest(p[-1]))
-            for j, p in zip((1, 4), pools_, strict=True)
+    with _tracker(out, settings, signature) as log:
+        with torch.random.fork_rng(devices=[]):
+            torch.random.default_generator.manual_seed(
+                int(np.random.SeedSequence([seed, 17071]).generate_state(1)[0])
+            )
+            model = HistoryMap(data, kind, settings["width"])
+        train = [_windows(data, "train", j) for j in (1, 4)]
+        val = [_windows(data, "validation", j) for j in (1, 4)]
+        fit = {}
+        if kind == "neural":
+            fit = _fit_network(
+                data, model, train, val, settings, signature, device, out, stop_after, log
+            )
+            if fit is None:
+                log.status("interrupted")
+                return out / "last.pt"
+        elif kind == "structured":
+            fit["design"] = _structured(data, model)
+        pools = {
+            split: {
+                str(j): dict(count=len(p[-1]), source_hash=digest(p[-1]))
+                for j, p in zip((1, 4), pools_, strict=True)
+            }
+            for split, pools_ in (("train", train), ("validation", val))
         }
-        for split, pools_ in (("train", train), ("validation", val))
-    }
-    diagnostics = _forecast_diagnostics(data, model, settings, device)
-    write_json(out / "diagnostics.json", diagnostics)
-    _atomic_torch(checkpoint, dict(settings=settings, signature=signature, weights=_weights(model)))
-    write_json(
-        receipt,
-        dict(
+        diagnostics = _forecast_diagnostics(data, model, settings, device)
+        write_json(out / "diagnostics.json", diagnostics)
+        _atomic_torch(
+            checkpoint, dict(settings=settings, signature=signature, weights=_weights(model))
+        )
+        record = dict(
             signature=signature,
             **settings,
             **fit,
@@ -444,9 +588,10 @@ def fit_model(data, kind, config, seed, out, device="cpu", *, stop_after=None):
             training_episode_ids=data.split["train"] if kind != "oracle" else [],
             validation_episode_ids=data.split["validation"],
             torch_version=str(torch.__version__),
-        ),
-    )
-    return checkpoint
+        )
+        write_json(receipt, record)
+        _log_selected(log, data, model, record, diagnostics)
+        return checkpoint
 
 
 def load_model(data, path, device="cpu", dtype=torch.float64):
@@ -470,3 +615,20 @@ def load_model(data, path, device="cpu", dtype=torch.float64):
     module.load_state_dict(weights["weights"])
     module.checkpoint_hash = record["checkpoint_hash"]
     return module.to(device=device).eval().requires_grad_(False)
+
+
+def log_saved_model(data, path, *, device="cpu"):
+    """Mirror original fit measurements and selected-checkpoint validation predictions."""
+    path = Path(path)
+    if path.is_dir():
+        path = path / "model.pt"
+    model = load_model(data, path, device)
+    out = path.parent
+    record = read(out / "manifest.json")
+    if file_hash(out / "diagnostics.json") != record["diagnostics_hash"]:
+        raise ValueError("world model diagnostics changed since fitting")
+    settings = torch.load(path, map_location="cpu", weights_only=True)["settings"]
+    with _tracker(out, settings, record["signature"]) as log:
+        _replay_curve(log, record.get("validation_curve", []))
+        _log_selected(log, data, model, record, read(out / "diagnostics.json"))
+    return path
