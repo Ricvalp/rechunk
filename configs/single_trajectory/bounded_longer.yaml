@@ -1,0 +1,2 @@
+inherits: bounded_development.yaml
+wm: {steps: 4800}

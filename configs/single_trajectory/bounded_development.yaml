@@ -1,0 +1,5 @@
+inherits: defaults.yaml
+profile: bounded_development
+bank: {cases: 24, sensitivity_origins: 10, long_horizon: 64}
+wm: {steps: 1200, validation_every: 100, validation_cases: 128}
+student_seeds: [17]

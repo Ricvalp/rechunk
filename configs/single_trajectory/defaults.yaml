@@ -1,0 +1,78 @@
+version: 1
+profile: full_experiment
+H: 16
+K: 4
+L: 2
+L_f: 8
+B_panel: [4, 8, 12, 16]
+contact_sensor: pusher_T
+domain:
+  version: 1
+  prefix_magnitudes_px: [5, 10, 20, 30]
+  interpolation_fractions: [0.25, 0.5, 0.75]
+  directions: seeded smooth planar unit directions
+  edit_radius_px: 25
+bank: {seed: 143807, cases: 192, sensitivity_origins: 128, long_horizon: 64}
+wm:
+  steps: 60000
+  widths: {residual: 256, kinematic: 256}
+  horizons: [1, 2, 4, 8, 16, 28]
+  horizon_weights: [1, 1, 1, 1, 1, 1]
+  feature_weights: [1, 2, 2]
+  moving_fraction: 0.5
+  batch: 128
+  lr: 0.0003
+  min_lr: 0.000001
+  grad_clip: 5.0
+  validation_every: 250
+  validation_cases: 128
+  plateau_patience: 4
+  early_stop_patience: 15
+  seed: 17
+  group_fraction: 1.0
+  wall_seconds_per_invocation: 0
+gate:
+  min_origins: 20
+  min_groups: 3
+  sensitivity_epsilons: [1, 5, 10, 25]
+  endpoint_caps: [2, 3, 2]
+  follow_caps: [3, 5, 3]
+M: 8
+seed: 17
+student_seeds: [17, 43, 89]
+policy_steps: 5000
+policy_width: 64
+policy_batch: 64
+policy_lr: 0.0003
+policy_ema: 0.995
+policy_checkpoint_every: 250
+policy_weight_decay: 0.000001
+policy_clip_grad: 5.0
+synthetic_fraction: 0.25
+pilot_candidates: 64
+train_candidates: 600
+teacher_audit_cases: 32
+edit_radius: 25
+action_metric: identity
+history_metric: identity
+action_metrics: {}
+support_k: 5
+support_quantile: 0.99
+min_improvement: 0.05
+pilot_min_coverage: 0.10
+pilot_min_physical_win_rate: 0.10
+pilot_min_audits: 8
+pilot_min_relevance: 0.95
+cpu_threads: 1
+eval_device: cpu
+evaluation:
+  seed: 877015
+  timeout: 300
+  pulse_len: 4
+  phase_window: 4
+  dwell: 3
+  caps: {pusher_px: 6, block_px: 5, angle_deg: 3, motion_px_per_tick: 3, spin_deg_per_tick: 2}
+  magnitudes: [0, 5, 10, 20, 30]
+  extrapolation_magnitudes: [40]
+  directions: 4
+  clocks_per_phase: 2

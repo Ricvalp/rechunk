@@ -1,0 +1,13 @@
+inherits: defaults.yaml
+profile: smoke
+bank: {cases: 6, sensitivity_origins: 3}
+wm: {steps: 12, widths: {residual: 32, kinematic: 32}, batch: 8, validation_cases: 8, validation_every: 4}
+student_seeds: [17]
+policy_steps: 8
+policy_width: 16
+policy_batch: 8
+policy_checkpoint_every: 4
+pilot_candidates: 3
+train_candidates: 3
+teacher_audit_cases: 3
+evaluation: {directions: 1, clocks_per_phase: 1}

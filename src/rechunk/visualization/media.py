@@ -1,7 +1,8 @@
 """Render exclusively from saved records. Physics and policy RNG are never called."""
 
-from pathlib import Path
 import subprocess
+import tempfile
+from pathlib import Path
 
 import imageio_ffmpeg
 import numpy as np
@@ -369,3 +370,39 @@ def solver_frames(task, row, cfg):
                 f"{task}   {row['id']}   solver iteration {s['iteration']}   seed {cfg['seed']}",
                 f"Offline optimization   •   physical clock held at q={c['q']}   •   H{cfg['H']} K{cfg['K']} B{cfg['B']}",
             )
+
+
+def write_browser_webm(path):
+    """Atomically encode a VP9 copy of an MP4 for offline browser playback."""
+    path = Path(path)
+    webm = path.with_suffix(".webm")
+    with tempfile.TemporaryDirectory(dir=webm.parent) as directory:
+        tmp = Path(directory) / webm.name
+        subprocess.run(
+            [
+                imageio_ffmpeg.get_ffmpeg_exe(),
+                "-loglevel",
+                "error",
+                "-i",
+                str(path),
+                "-an",
+                "-c:v",
+                "libvpx-vp9",
+                "-threads",
+                "2",
+                "-row-mt",
+                "1",
+                "-deadline",
+                "realtime",
+                "-cpu-used",
+                "6",
+                "-b:v",
+                "0",
+                "-crf",
+                "26",
+                str(tmp),
+            ],
+            check=True,
+        )
+        tmp.replace(webm)
+    return webm

@@ -1,0 +1,4 @@
+inherits: defaults.yaml
+profile: world_model_development
+wm: {steps: 25000}
+student_seeds: [17]

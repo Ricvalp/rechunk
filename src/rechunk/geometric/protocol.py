@@ -60,7 +60,8 @@ def code_identity():
     files = sorted(
         f
         for f in (REPO / "src/rechunk").rglob("*.py")
-        if not (
+        if not f.is_relative_to(REPO / "src/rechunk/single_trajectory")
+        and not (
             f.parent.relative_to(REPO / "src/rechunk") == renderer and f.name.startswith("report")
         )
     )
@@ -76,7 +77,10 @@ def compatible_code(original, current):
     if original == current:
         return True
     pair = _telemetry_versions()["implementation"]
-    return original == pair["before"] and current == pair["after"]
+    isolated = _telemetry_versions()["isolated_single_trajectory"]
+    return (original == pair["before"] and current == pair["after"]) or (
+        original in (pair["before"], pair["after"]) and current == isolated
+    )
 
 
 def policy_source_hash(actual):

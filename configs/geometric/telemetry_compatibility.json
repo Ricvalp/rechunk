@@ -6,5 +6,6 @@
   "policy_source": {
     "before": "5ae92555403c9e824646e0755ac151fe03eb0a7c10fbdd136735ab9852e31a11",
     "after": "d00c24fcf289b51ff84eb69a38eba3d16469af41f4026800f7b1ceb010ffbe5a"
-  }
+  },
+  "isolated_single_trajectory": "815c922a08c0e4e4e6135437c3ab1bd826cb3d981ab42017084418096b71a20f"
 }

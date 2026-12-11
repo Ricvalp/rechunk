@@ -1,5 +1,11 @@
 # ReCHUNK corrective targets
 
+## Single-demonstration Push-T with broad dynamics pretraining
+
+Train a differentiable Push-T world model on grouped public and collected dynamics data, then test corrective supervision for an FM policy trained on one demonstration. The world-model workflow can run independently through its physical readiness decision.
+
+[Experiment commands](RUN_PUSHT_SINGLE_TRAJECTORY.md) · [Measured results and limitations](IMPLEMENTATION_PUSHT_SINGLE_TRAJECTORY.md)
+
 ## Geometric corrective-target experiments
 
 The pendulum recovery and Push-T studies train ordinary flow-matching and diffusion policies on demonstrated and model-generated action chunks. The new studies have their own data manifests, experiment commands and local reports. [Run the experiments](RUN_EXPERIMENTS.md) · [Implementation and validation results](IMPLEMENTATION_GEOMETRIC_CORRECTIONS.md)
@@ -22,6 +28,7 @@ On the frozen Push-T comparison, the fresh policy given corrective targets solve
 - [Policy implementation, cache construction and resume semantics](docs/POLICIES.md)
 - [Train W0 and the revision policy with asynchronous simulation and W&B](docs/POLICIES.md#train-w0-and-r-on-push-t)
 - [Teacher optimizer and horizon comparisons](docs/TEACHER_SCREEN.md)
+- [Generate Push-T corrective targets and watch their simulator rollouts](docs/PUSHT_IVP_PLAYGROUND.md#generate-corrective-targets-and-watch-the-result-with-one-command)
 
 ## Train a world model with W&B
 
